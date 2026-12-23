@@ -156,12 +156,26 @@ internal fun writeScheduleSnapshotAtomically(file: File, json: String) {
     }
 }
 
-/** 删除课表缓存文件（退出登录时调用，避免明文排课信息残留）。
- *与写入共用同一把锁：退出登录的删除与 persist 后台线程/策略页校准并发时，
- *避免删除与 `.tmp` 写入交错产生 torn 残留或误重建。 */
+/**
+ * 退出/换号时清课表缓存：只清课程明文（防串号），保留按学期缓存的反推日历。
+ *
+ * 反推日历（inferredCalendars）是「系统当前周次 + 当天日期」推出来的开学日基准，
+ * 不绑定账号、不含个人信息，属于周次缓存的一部分；按用户口径退出/换号都不清，
+ * 下次登录成功后由新数据覆盖对应学期条目。manualAcademicWeek（手动周次）同理。
+ *
+ * 与写入共用同一把锁：清理与 persist 后台线程/策略页校准并发时，
+ * 避免读—改—写交错产生 torn 残留或被晚到的旧会话写回填。
+ */
 fun deleteScheduleSnapshotFile(context: Context) {
     synchronized(scheduleCacheWriteLock) {
         runCatching {
+            val file = File(context.filesDir, SCHEDULE_CACHE_FILE)
+            val keptCalendars = loadScheduleSnapshotFromFile(file).inferredCalendars
+            val cleared = XmuScheduleSnapshot(inferredCalendars = keptCalendars)
+            writeScheduleSnapshotAtomically(file, xmuScheduleSnapshotToJson(cleared))
+            File(context.filesDir, "$SCHEDULE_CACHE_FILE.tmp").delete()
+        }.onFailure {
+            // 极端情况下写回失败，退回直接删除：宁可丢周次缓存，也不留旧账号课表明文。
             File(context.filesDir, SCHEDULE_CACHE_FILE).delete()
             File(context.filesDir, "$SCHEDULE_CACHE_FILE.tmp").delete()
         }

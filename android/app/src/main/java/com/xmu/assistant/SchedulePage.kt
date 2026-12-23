@@ -1,12 +1,10 @@
 package com.xmu.assistant
 
 import android.content.Intent
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.AlertDialog
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -52,6 +50,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -64,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,26 +87,29 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 收起态步进 44dp（由 56dp 收到 46dp，再收到 44dp）。
+ * v74 收起态；v77：步进 56dp → 46dp；v78：再收到 44dp。
  *只压缩「课名下方到下一张卡顶端」的空白，文字位置始终不动。
  * 几何账：
  *12dp 上内边距 + 24dp 课名行 + 8dp 下方空白 = 44dp。
- * 上方仍是 12dp（与平铺态一致），下方 20dp → 10dp → 8dp，即下方卡片再上移 2dp。
+ * 上方仍是 12dp（与 v43 平铺一致），下方 20dp → 10dp → 8dp，即下方卡片再上移 2dp。
  * 收起态不再画结束时间那一行（见 AgendaCourseCard 的 showDetails），否则会切出半截 09:40。
  */
 private val AGENDA_STACK_STEP = 44.dp
-/**沿用平铺态「已上课程置灰」的 0.5 半透明度，但只作用在整摞合成后的一层上。 */
+/**沿用 v43 平铺时「已上课程置灰」的 0.5 半透明度，但只作用在整摞合成后的一层上。 */
 private const val AGENDA_STACK_ALPHA = 0.5f
 
 /**
@@ -189,7 +192,7 @@ private fun EdgeZoomSlider(
 }
 
 /**
- * 整体缩到原来的一半左右、改成右下角的小卡片；
+ *按用户要求再收一版 —— 整体缩到原来的一半左右、改成右下角的小卡片；
  * 空闲时半透明（0.55），一碰立刻全不透明，停手 2 秒淡回半透明：
  * 既不会常年压着课表，也不至于要用时找不着。
  * 缩放值由 AssistantSettings 跨重启记住（本组件只负责展示与回调）。
@@ -345,12 +348,27 @@ internal fun SchedulePage(
     examEntries: List<XmuExam> = emptyList(),
     /**用户自定义的考试安排（同样并入当前周的课表）。 */
     customExamEntries: List<CustomExam> = emptyList(),
+    /** 作业条目（只读数据源）：未提交且截止落在当前周的会并入日程视图。 */
+    homeworkItems: List<HomeworkItem> = emptyList(),
+    /** 点日程里的作业卡 → 切到作业页；为空则作业卡不可点。 */
+    onOpenHomework: () -> Unit = {},
+    /** 用户自定义日程（单次 / 每周重复）：落在当前周的会并入日程视图。 */
+    customAgendaEntries: List<CustomAgenda> = emptyList(),
+    /** 日程卡上的「编辑」把该条灌进弹窗；保存与删除复用首页那一套持久化。 */
+    onSaveAgenda: (CustomAgenda) -> Unit = {},
+    onDeleteAgenda: (String) -> Unit = {},
     /**桌面小组件指定的视图（WEEK / AGENDA），空串表示不干预。 */
     requestedView: String = "",
     /**请求序号 —— 只有序号变化才应用一次，避免普通重组反复覆盖用户手动切换的视图。 */
     requestedViewSeq: Int = 0,
     /**顶部「第N周 · 本周」可点击，跳到「设置 - 当前周次」内页。 */
     onOpenManualWeek: () -> Unit = {},
+    /** 页面滚动进度（0..1）：驱动一级页顶栏收缩；课表自带滚动容器，需主动上报。 */
+    onScrollProgress: (Float) -> Unit = {},
+    /** 顶栏留白：必须加在滚动内容里，课表上滚时内容才会从半透明顶栏下面穿过。 */
+    contentTopPadding: Dp = 0.dp,
+    /** 应用内提示（走 ToastBar，避免系统 toast 遮住底栏）。 */
+    show: (String) -> Unit = {},
 ) {
     val today = LocalDate.now()
     val context = LocalContext.current
@@ -359,10 +377,24 @@ internal fun SchedulePage(
     var nowValue by remember {
         mutableIntStateOf(LocalTime.now().let { it.hour * 100 + it.minute })
     }
+    // 作业卡要算「还剩 3 小时」，分钟级的 HHMM 不够用，另存一份毫秒时间戳，跟同一个 tick 更新。
+    var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    // 日程卡上的「编辑」：非空即打开弹窗并直接进编辑态（弹窗里已添加列表会暂时隐去这一条）。
+    var editingAgenda by remember { mutableStateOf<CustomAgenda?>(null) }
+    editingAgenda?.let { target ->
+        CustomAgendaSheet(
+            agendas = customAgendaEntries,
+            initialEditing = target,
+            onSave = { onSaveAgenda(it); editingAgenda = null },
+            onDelete = { onDeleteAgenda(it); editingAgenda = null },
+            onDismiss = { editingAgenda = null },
+        )
+    }
     LaunchedEffect(Unit) {
         while (true) {
             kotlinx.coroutines.delay(60_000L)
             nowValue = LocalTime.now().let { it.hour * 100 + it.minute }
+            nowMillis = System.currentTimeMillis()
         }
     }
     // 反推/手动校准结果优先（校准过即权威），官方校历表兜底：
@@ -395,8 +427,8 @@ internal fun SchedulePage(
     var selectedWeek by rememberSaveable(termCode) { mutableIntStateOf(defaultWeek) }
     var viewModeName by rememberSaveable { mutableStateOf(ScheduleViewMode.AGENDA.name) }
     // 周课表缩放：内部仍是真实缩放值，默认 0.75；
-    // UI 把这个默认点标为「100%」（显示值 = gridScale / 0.75 * 100），
-    // 滑条范围 33%~150%（上限由 200% 收到 150%），用户看到的 100% 就是最合适的标准大小。
+    // v11 起 UI 把这个默认点重标为「100%」（显示值 = gridScale / 0.75 * 100），
+    // 滑条范围 33%~150%（v40：上限由 200% 收到 150%），用户看到的 100% 就是最合适的标准大小。
     // 缩放值存入加密设置，跨重启自动记住（rememberSaveable 只负责转屏恢复）。
     val appSettings = remember(context) { AssistantSettings(context) }
     var gridScale by rememberSaveable { mutableStateOf(appSettings.scheduleGridScale) }
@@ -489,6 +521,29 @@ internal fun SchedulePage(
                 .thenBy { it.courseName },
         )
     }
+    // 作业截止并入日程：只取未提交、且截止落在当前周内的作业，按截止时刻排序。
+    // 已提交的不再占日程（否则一周周越积越多）；逾期未交的仍然保留 —— 那正是最该被看见的。
+    val weekHomework = remember(homeworkItems, selectedWeekStart) {
+        val start = selectedWeekStart
+        if (start == null) {
+            emptyList<Pair<LocalDate, HomeworkItem>>()
+        } else {
+            val end = start.plusDays(6)
+            homeworkItems
+                .filter { !it.submitted }
+                .mapNotNull { item ->
+                    val millis = item.deadlineMillis ?: return@mapNotNull null
+                    val date = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+                    if (date < start || date > end) null else date to item
+                }
+                .sortedBy { it.second.deadlineMillis ?: Long.MAX_VALUE }
+        }
+    }
+    // 自定义日程并入日程：单次只落一天，每周重复按同星期几展开；按日期与起始时间排序。
+    val weekAgendas = remember(customAgendaEntries, selectedWeekStart) {
+        val start = selectedWeekStart
+        if (start == null) emptyList() else customAgendasInWeek(customAgendaEntries, start)
+    }
     val selectedIsCurrent = academicWeek.week == clampedWeek
     val todayWeekday = xmuWeekdayFrom(today)
     // 明日课程：按系统日期推算，今天是周日时明天落到下一周，取那一周的课表数据。
@@ -541,7 +596,7 @@ internal fun SchedulePage(
     var exporting by remember { mutableStateOf(false) }
     fun exportScheduleIcs() {
         val activeCalendar = calendar ?: run {
-            Toast.makeText(context, "开学日尚未校准，请先在课表页校准周次，再导出。", Toast.LENGTH_LONG).show()
+            show("开学日尚未校准，请先在课表页校准周次，再导出。")
             return
         }
         exporting = true
@@ -569,7 +624,7 @@ internal fun SchedulePage(
             } catch (error: Exception) {
                 withContext(Dispatchers.Main) {
                     exporting = false
-                    Toast.makeText(context, "导出失败：${error.message}", Toast.LENGTH_LONG).show()
+                    show("导出失败：${error.message}")
                 }
             }
         }
@@ -761,7 +816,7 @@ internal fun SchedulePage(
                     deleteCount > 0 -> "已删除 $deleteCount 周的《$title》"
                     else -> "目标周次未选，未做调整"
                 }
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                show(message)
             },
         )
     }
@@ -774,16 +829,35 @@ internal fun SchedulePage(
     // 课表页自己接管滚动。外层共享的 verticalScroll 会把任何子视图一起滚走，
     // 悬浮缩放面板必须放在滚动容器之外，才能真正「锁定」在页面右下角。
     val pageScrollState = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    // 顶栏收缩只吃「首屏一屏内」的滚动：0→240px 映射到 0→1，之后保持收起。
+    LaunchedEffect(pageScrollState) {
+        snapshotFlow { pageScrollState.value }.collect { offset ->
+            onScrollProgress((offset / 240f).coerceIn(0f, 1f))
+        }
+    }
+    val pullState = rememberTwoStagePullRefresh(
+        refreshing = loading,
+        canPull = { pageScrollState.value <= 0 },
+        onRefresh = onRefresh,
+    )
     CompositionLocalProvider(LocalScheduleColorMap provides scheduleColors) {
     Box(Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .twoStagePull(pullState)
                 .verticalScroll(pageScrollState)
-                // 给右下角悬浮面板留高度：滚到底时最后一行内容仍完整可见，不被压住。
-                .padding(bottom = 96.dp),
+                // 顶栏留白放在滚动内容里（外层留白会把视口切到顶栏下方，透明永远看不到）。
+                .padding(top = contentTopPadding)
+                // 所有滚动页统一：底栏高度 + 7dp。
+                .padding(bottom = PageBottomPadding),
         ) {
-            SectionCard("课表", showTitle = false) {
+            TwoStagePullIndicator(pullState)
+            // 表头三行（日期 / 周次 / 视图切换）收紧：原 10dp 间距在截图里留出约 11dp 与 22dp 空白。
+            SectionCard("课表", showTitle = false, topPadding = 12.8.dp) {
+        // 红标两处留白统一压约 43%：日期/周次之间单独用 3.dp，
+        // 周次到视图切换仍走 SectionCard 原来的 10.dp，其他空白不动。
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         ScheduleAcademicHeader(
             calendar = calendar,
             academicWeek = academicWeek,
@@ -793,16 +867,13 @@ internal fun SchedulePage(
             onRefresh = onRefresh,
             onExport = ::exportScheduleIcs,
             canExport = !exporting && entries.isNotEmpty(),
-            // 仅「本周」可点，跳「设置 - 当前周次」内页校准。
-            selectedIsCurrent = academicWeek.phase == XmuTermPhase.DURING &&
-                academicWeek.week == selectedWeek,
-            onWeekLabelClick = onOpenManualWeek,
         )
 
         ScheduleWeekNavigator(
             selectedWeek = selectedWeek,
             totalWeeks = totalWeeks,
             currentWeek = academicWeek.week,
+            onCalibrateWeek = onOpenManualWeek,
             onWeekSelected = { target, keepDay ->
                 // 日程里停在周日、按「下一周」时落到下周一：周日是本周最后一天，
                 // 往后一天就是下周一，再停在下周日等于原地跳过一整周。
@@ -822,6 +893,7 @@ internal fun SchedulePage(
                 }
             },
         )
+        }
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -863,7 +935,10 @@ internal fun SchedulePage(
             return@SectionCard
         }
 
-        if (displayGroups.isEmpty()) {
+        // 日程视图里「本周没有课但有作业截止」也是有效内容，不能走「没有课程」空态；
+        // 周课表仍按没课处理（作业不是课块，不该占格子）。
+        val agendaHasHomework = viewMode == ScheduleViewMode.AGENDA && weekHomework.isNotEmpty()
+        if (displayGroups.isEmpty() && !agendaHasHomework) {
             EmptyState(
                 "第${clampedWeek}周没有课程",
                 if (selectedIsCurrent) "本周暂无课程，可安排其他事项。" else "切换其他周查看课程安排。",
@@ -888,6 +963,11 @@ internal fun SchedulePage(
             ScheduleViewMode.AGENDA -> {
                 ScheduleAgendaView(
                     groups = displayGroups,
+                    homework = weekHomework,
+                    agendas = weekAgendas,
+                    nowMillis = nowMillis,
+                    onOpenHomework = onOpenHomework,
+                    onEditAgenda = { editingAgenda = it },
                     selectedWeek = selectedWeek,
                     selectedDay = selectedDay,
                     onDaySelected = { selectedDay = it },
@@ -941,10 +1021,12 @@ internal fun SchedulePage(
         // 只在周课表且本周有课时出现：日程视图没有缩放，空态也不需要滑条。
         if (viewMode == ScheduleViewMode.WEEK && displayGroups.isNotEmpty()) {
             // 内容区底边就是底栏上沿，所以右下角只需让 10dp 就真的贴住右下角了；
-            // 146dp 是给「整屏悬浮层」算的，用在内容区里等于把卡片抬到半空。
+            // v22 那个 146dp 是给「整屏悬浮层」算的，用在内容区里等于把卡片抬到半空。
             // 提示条是整屏覆盖层且通栏，出现时才临时上让（条高约 44dp + 8dp 间距）。
+            // 底栏是浮在内容之上的覆盖层：缩放面板必须抬到底栏上沿 + 10dp，
+            // 否则整条埋在底栏后面（用户反馈「周课表缩放键不见了」的根因）。
             val zoomBottom by animateDpAsState(
-                targetValue = if (toastVisible) 56.dp else 10.dp,
+                targetValue = if (toastVisible) NavBarHeight + 56.dp else NavBarHeight + 10.dp,
                 label = "zoomBarBottom",
             )
             FloatingZoomControl(
@@ -961,18 +1043,6 @@ internal fun SchedulePage(
 
 private enum class ScheduleViewMode { WEEK, AGENDA }
 
-/**
- * 开学前（BEFORE）阶段的标题文案：秋季学期（...1）前是暑假，
- * 春季学期（...2）前是寒假；夏季短学期（...3）开学前是学期间隙（晚春/初夏），
- * 不能标"寒假"；未知学期显示通用「假期中」。
- */
-private fun beforeTermLabel(calendar: XmuAcademicCalendar?): String = when (calendar?.termCode?.lastOrNull()) {
-    '1' -> "暑假中"
-    '2' -> "寒假中"
-    '3' -> "短学期尚未开始"
-    else -> "假期中"
-}
-
 @Composable
 private fun ScheduleAcademicHeader(
     calendar: XmuAcademicCalendar?,
@@ -983,16 +1053,10 @@ private fun ScheduleAcademicHeader(
     onRefresh: () -> Unit,
     onExport: () -> Unit,
     canExport: Boolean,
-    selectedIsCurrent: Boolean = false,
-    onWeekLabelClick: () -> Unit = {},
 ) {
     var actionsExpanded by remember { mutableStateOf(false) }
-    val headline = when (academicWeek.phase) {
-        XmuTermPhase.BEFORE -> beforeTermLabel(calendar)
-        XmuTermPhase.DURING -> if (academicWeek.week == selectedWeek) "第${selectedWeek}周 · 本周" else "第${selectedWeek}周 · 非本周"
-        XmuTermPhase.AFTER -> "学期已结束"
-        XmuTermPhase.UNKNOWN -> "第${selectedWeek}周"
-    }
+    // v285：顶部只留日期范围。「第N周 · 本周」下移到周次栏中间按钮，
+    // 齿轮那枚「校准当前周次」入口也一并挪进周次下拉，顶部因此只剩一行。
     val supporting = when (academicWeek.phase) {
         XmuTermPhase.BEFORE -> {
             val days = calendar?.let { ChronoUnit.DAYS.between(today, it.startDate) }
@@ -1007,41 +1071,15 @@ private fun ScheduleAcademicHeader(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            // 「第N周 · 本周」用与本日高亮一致的绿色，并可点击跳「设置 - 当前周次」；
-            // 非本周仍是主色、不可点（此时文字是「第N周 · 非本周」，点进去没有校准意义）。
-            // 本周时在标题旁放设置图标，让「可点进去校准周次」看得出来；文字与图标同色同热区。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = if (selectedIsCurrent) Modifier.clickable(onClick = onWeekLabelClick) else Modifier,
-            ) {
-                PrivacyText(
-                    headline,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = if (selectedIsCurrent) AppSuccess else themePrimary(),
-                )
-                if (selectedIsCurrent) {
-                    // 图标外套同色细框，让「这里可点进设置」一眼看得出来。
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .border(1.dp, AppSuccess, RoundedCornerShape(4.dp)),
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.ic_nav_settings),
-                            contentDescription = "修改当前周次",
-                            tint = AppSuccess,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
-                }
-            }
-            PrivacyText(supporting, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            PrivacyText(
+                supporting,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
         // 刷新键由「框 + 文字」改为纯图标，减少窄屏占位。
-        IconButton(onClick = onRefresh, enabled = !loading, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onRefresh, enabled = !loading, modifier = Modifier.size(28.dp)) {
             Icon(
                 painterResource(R.drawable.ic_refresh),
                 contentDescription = if (loading) "正在刷新" else "刷新课表",
@@ -1050,8 +1088,8 @@ private fun ScheduleAcademicHeader(
             )
         }
         Box {
-            TextButton(onClick = { actionsExpanded = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp), modifier = Modifier.width(40.dp)) { PrivacyText("更多", style = MaterialTheme.typography.labelMedium) }
-            DropdownMenu(expanded = actionsExpanded, onDismissRequest = { actionsExpanded = false }) {
+            TextButton(onClick = { actionsExpanded = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp), modifier = Modifier.width(40.dp).height(32.dp)) { PrivacyText("更多", style = MaterialTheme.typography.labelMedium) }
+            DropdownMenu(expanded = actionsExpanded, onDismissRequest = { actionsExpanded = false }, containerColor = MaterialTheme.colorScheme.surface) {
                 DropdownMenuItem(text = { PrivacyText("导出日历") }, enabled = canExport, onClick = { actionsExpanded = false; onExport() })
             }
         }
@@ -1063,31 +1101,62 @@ private fun ScheduleWeekNavigator(
     selectedWeek: Int,
     totalWeeks: Int,
     currentWeek: Int?,
+    /** 下拉里的「校准当前周次」：跳「设置 - 当前周次」内页（原顶部齿轮的入口）。 */
+    onCalibrateWeek: () -> Unit,
     onWeekSelected: (Int, Boolean) -> Unit,
 ) {
     var choosingWeek by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(
-            // 逐周翻动保留星期几（true）；下拉与「看本周」是定点跳转（false）。
+            // 逐周翻动保留星期几（true）；下拉是定点跳转（false）。
             onClick = { onWeekSelected(selectedWeek - 1, true) }, enabled = selectedWeek > 1,
             modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
         ) { PrivacyText("‹", style = MaterialTheme.typography.titleLarge) }
         Box(Modifier.weight(1f)) {
             TextButton(onClick = { choosingWeek = true }, modifier = Modifier.fillMaxWidth()) {
-                PrivacyText("第${selectedWeek}周 ▾", fontWeight = FontWeight.Bold)
+                // 周次与「本周 / 非本周」标识放在这里，顶部栏因此不再重复写一遍。
+                // 停在当前周时整串（含「第 N 周」）都用课表里今天那格的绿色，不再只染后半截；
+                // 停在别的周时必须写明「非本周」，否则「第 8 周」看不出自己不在本周。
+                // 周次放大 120%（titleMedium 16sp → 19.2sp）。
+                val labelStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 19.2.sp)
+                val isCurrent = currentWeek != null && selectedWeek == currentWeek
+                PrivacyText(
+                    "第${selectedWeek}周",
+                    style = labelStyle,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isCurrent) AppSuccess else MaterialTheme.colorScheme.onSurface,
+                )
+                if (currentWeek != null) {
+                    PrivacyText(
+                        if (isCurrent) " · 本周" else " · 非本周",
+                        style = labelStyle,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isCurrent) AppSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                PrivacyText(
+                    " ▾",
+                    style = labelStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            DropdownMenu(expanded = choosingWeek, onDismissRequest = { choosingWeek = false }) {
+            DropdownMenu(expanded = choosingWeek, onDismissRequest = { choosingWeek = false }, containerColor = MaterialTheme.colorScheme.surface) {
                 (1..totalWeeks).forEach { week ->
                     DropdownMenuItem(
                         text = { PrivacyText(if (week == currentWeek) "第${week}周 · 本周" else "第${week}周") },
                         onClick = { choosingWeek = false; onWeekSelected(week, false) },
                     )
                 }
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+                DropdownMenuItem(
+                    text = { PrivacyText("校准当前周次") },
+                    onClick = { choosingWeek = false; onCalibrateWeek() },
+                )
             }
-        }
-        if (currentWeek != null && selectedWeek != currentWeek) {
-            TextButton(onClick = { onWeekSelected(currentWeek, false) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)) { PrivacyText("看本周", style = MaterialTheme.typography.labelLarge) }
         }
         OutlinedButton(
             onClick = { onWeekSelected(selectedWeek + 1, true) }, enabled = selectedWeek < totalWeeks,
@@ -1174,7 +1243,7 @@ private fun ScheduleNextCourseCard(
 }
 
 /** 明日课程：按真实日期预览明天的课，跨周时取下一周数据；点击可看课程详情。
- * 单行 Row 里教室文本没有宽度约束，长教室名会挤压课程名
+ *2026-11-11 v8 重做：旧版单行 Row 里教室文本没有宽度约束，长教室名会挤压课程名
  *甚至溢出；改为每节课一张两行小卡片，时间列固定宽度、正文按 weight 自适应并省略。 */
 @Composable
 private fun ScheduleTomorrowCard(
@@ -1308,7 +1377,7 @@ internal fun ScheduleGridCourseBlock(
     overlapping: Boolean = false,
     textScale: Float = 1f,
 ) {
-    // 单元格文字用紧凑排版 —— 左对齐、逐行自然换行，
+    // 单元格文字：v61 起按用户要求恢复 v46 的紧凑排版 —— 左对齐、逐行自然换行，
     // 只保留「课程名 / 节次 / 地点」三行，起止时间不再在格子里重复（已由左侧节次列承担）。
     fun scaled(style: TextStyle) = style.copy(
         fontSize = style.fontSize * textScale,
@@ -1320,7 +1389,12 @@ internal fun ScheduleGridCourseBlock(
     // 考试不按课程名散列配色，避免同一场考试在不同视图里换色。
     val color = if (group.isExam) examInk else scheduleCourseColor(group.courseName, LocalScheduleColorMap.current)
     // 深色模式：课程色底加深、文字改浅，避免半透明色叠深底后深字不可读。
-    val blockColor = color.copy(alpha = if (dark) 0.28f else 0.18f).compositeOver(MaterialTheme.colorScheme.surface)
+    // 考试格改用不透明语义浅底，与日程卡、周课表组件同色（半透明叠色会随容器漂移）。
+    val blockColor = if (group.isExam) {
+        examFill()
+    } else {
+        color.copy(alpha = if (dark) 0.28f else 0.18f).compositeOver(MaterialTheme.colorScheme.surface)
+    }
     // inProgress 在深色下也换深底浅字：浅绿底 + 近白字对比不足（审查 M2）
     // 考试格不套课程的浅绿，用同一枚暗红的淡底 + 暗红描边。
     val inProgressBlock = when {
@@ -1337,7 +1411,8 @@ internal fun ScheduleGridCourseBlock(
         border = BorderStroke(
             if (inProgress) 2.dp else 1.dp,
             when {
-                inProgress && group.isExam -> examInk
+                // 考试格无论是否进行中都用暗红描边（1dp / 进行中 2dp），与「描边 + 浅底」同一套。
+                group.isExam -> examInk
                 inProgress -> AppSuccess
                 else -> color.copy(alpha = 0.55f)
             },
@@ -1380,7 +1455,7 @@ internal fun ScheduleGridCourseBlock(
             }
             PrivacyText(
                 // 格子里走 forGrid 分支 —— 只删「楼」字；无教室仍显示「无 / 教室信息」
-                // 两行（只有桌面小组件才精简成「无」）。
+                // 两行（v70 恢复，只有桌面小组件才精简成「无」）。
                 glueParentheses(scheduleLocationSummary(group, forGrid = true)),
                 style = scaled(MaterialTheme.typography.bodySmall),
                 fontWeight = FontWeight.Medium,
@@ -1393,6 +1468,14 @@ internal fun ScheduleGridCourseBlock(
 @Composable
 private fun ScheduleAgendaView(
     groups: List<XmuScheduleGroup>,
+    /** 本周未提交的作业截止，已按截止时刻排序；日期只用于落到哪一天。 */
+    homework: List<Pair<LocalDate, HomeworkItem>>,
+    /** 本周的自定义日程，已按日期与起始时间排序。 */
+    agendas: List<Pair<LocalDate, CustomAgenda>>,
+    nowMillis: Long,
+    onOpenHomework: () -> Unit,
+    /** 日程卡上的「编辑」：把该条灌进新建/编辑弹窗。 */
+    onEditAgenda: (CustomAgenda) -> Unit,
     selectedWeek: Int,
     selectedDay: Int,
     onDaySelected: (Int) -> Unit,
@@ -1408,7 +1491,10 @@ private fun ScheduleAgendaView(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         (1..7).forEach { weekday ->
-            val count = groups.count { it.weekday == weekday }
+            // 计数把当天要交的作业与自己加的日程也算进去：胶囊上有数、点开却是空的会很怪。
+            val count = groups.count { it.weekday == weekday } +
+                homework.count { it.first.dayOfWeek.value == weekday } +
+                agendas.count { it.first.dayOfWeek.value == weekday }
             val active = selectedDay == weekday
             // 只有「选中今天」时才用绿色标记；未选中时今天格与普通日子一致。
             // 旧版 isToday 优先级压过 active，导致选中别的日子时今天仍是绿色。
@@ -1436,14 +1522,16 @@ private fun ScheduleAgendaView(
         }
     }
     val dayGroups = groups.filter { it.weekday == selectedDay }.sortedBy { it.startTime }
-    if (dayGroups.isEmpty()) {
+    val dayHomework = homework.filter { it.first.dayOfWeek.value == selectedDay }
+    val dayAgendas = agendas.filter { it.first.dayOfWeek.value == selectedDay }
+    if (dayGroups.isEmpty() && dayHomework.isEmpty() && dayAgendas.isEmpty()) {
         EmptyState("周${xmuWeekdayShort(selectedDay)}没有课", "选择其他日期查看本周课程。")
         return
     }
     // 已上过的课不再平铺成一列，改成互相重叠的一摞。
     // 收起态里后面的卡只画「时间 / 课名 / 节次」顶部条带，不画地点与周次，
     // 露出的部分不会出现半截地点；整摞半透明但用离屏合成，遮挡关系仍然正确。
-    // 点击整摞展开成正常平铺；展开状态只用 remember（不落 rememberSaveable），
+    // 点击整摞展开成 v43 那样的正常平铺；展开状态只用 remember（不落 rememberSaveable），
     // 离开日程页 / 切到周课表再回来时组合被销毁，回来自动重新收起。
     val (stackGroups, restGroups) = if (selectedIsCurrent && selectedDay == todayWeekday) {
         dayGroups.partition { it.endTime < nowValue }
@@ -1468,9 +1556,195 @@ private fun ScheduleAgendaView(
             group.endTime >= nowValue
         AgendaCourseCard(group = group, inProgress = inProgress, onClick = { onCourseSelected(group) })
     }
+    // 自定义日程排在当天课程之后、作业截止之前：它有时间点，但没有占用课表节次。
+    dayAgendas.forEach { (_, agenda) ->
+        AgendaCustomCard(agenda = agenda, onEdit = { onEditAgenda(agenda) })
+    }
+    // 作业截止排在当天课程之后：它没有「占用的时间段」，混在课块里会让人误以为是上课时间。
+    dayHomework.forEach { (_, item) ->
+        AgendaHomeworkCard(item = item, nowMillis = nowMillis, onClick = onOpenHomework)
+    }
 }
 
-/** 日程里的一张课程卡：未上的课与已上的课共用这一套版式。 */
+/** 截止时刻只显示时钟：卡片已经落在具体某一天下面，再写日期是重复。 */
+private fun formatDeadlineClock(millis: Long): String =
+    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+
+/** 剩余时长的口语化表达；已过期返回「已截止」。 */
+private fun homeworkRemainingLabel(deadlineMillis: Long?, nowMillis: Long): String {
+    val millis = deadlineMillis ?: return "无截止时间"
+    val diff = millis - nowMillis
+    if (diff <= 0L) return "已截止"
+    val minutes = diff / 60_000L
+    return when {
+        minutes < 60L -> "还剩 ${minutes.coerceAtLeast(1L)} 分钟"
+        minutes < 60L * 24L -> "还剩 ${minutes / 60L} 小时"
+        else -> "还剩 ${minutes / (60L * 24L)} 天"
+    }
+}
+
+/**
+ * 日程里的作业截止条目。
+ *
+ * 按方案 §4.3 的「描边 + 浅底」几何：圆角 12dp、1dp 描边、不填实心色，
+ * 与实心的课程块形状不同，一眼就能区分。时间行显示剩余时长，过期只把前缀换成「逾」，
+ * 不整体置灰 —— 逾期的作业反而是最需要被看见的。
+ */
+@Composable
+private fun AgendaHomeworkCard(
+    item: HomeworkItem,
+    nowMillis: Long,
+    onClick: () -> Unit,
+) {
+    val accent = homeworkAccent()
+    val overdue = item.closed || (item.deadlineMillis?.let { it < nowMillis } == true)
+    val deadlineText = item.deadlineMillis?.let { formatDeadlineClock(it) }.orEmpty()
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() },
+        shape = RoundedCornerShape(12.dp),
+        color = homeworkFill(),
+        border = BorderStroke(1.dp, accent.copy(alpha = if (overdue) 0.55f else 1f)),
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PrivacyText(
+                        if (overdue) "逾 · " else "截止 · ",
+                        color = accent,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    PrivacyText(
+                        item.courseName,
+                        color = homeworkOnFill(),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                PrivacyText(
+                    item.title,
+                    color = homeworkOnFill(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                PrivacyText(
+                    homeworkRemainingLabel(item.deadlineMillis, nowMillis),
+                    color = accent,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            if (deadlineText.isNotBlank()) {
+                PrivacyText(
+                    deadlineText,
+                    color = homeworkOnFill(),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 日程里的自定义日程条目。
+ *
+ * 版式与 [AgendaCourseCard] 逐项对齐（58dp 时间列 / 4dp 竖条 / 标题在左 / 地点在下一行），
+ * 文字颜色全部沿用课程卡那一套（起始时间主色、结束时间次要色、标题正文色、地点次要色），
+ * 只有竖条与描边保留日程的紫色 —— 一眼看得出「这是日程」，又不会整块换色跳出来。
+ *
+ * 竖条 48dp（课程 64dp）：按卡内实际内容高度量——标题行 24dp + 3dp 间距 + 地点行 20dp
+ * = 47dp，取 48dp 正好与两行文字上下齐平，不再短得只悬在标题旁。
+ * 全天日程没有起止时刻，左列改成「M月d日（小半号）/ 日程」；只有起点没有终点时，
+ * 结束那格也写「日程」。地点缺失写「无地点信息」，不留空行。
+ * 「编辑」只有标题行尾那两个字可点，整卡不再响应点击 —— 免得点标题就跳编辑。
+ */
+@Composable
+private fun AgendaCustomCard(agenda: CustomAgenda, onEdit: () -> Unit) {
+    val accent = agendaAccent()
+    val allDay = agenda.timeRange.isBlank()
+    val day = customAgendaDate(agenda)
+    val dateLabel = day?.let { "${it.monthValue}月${it.dayOfMonth}日" }.orEmpty()
+    val range = agenda.timeRange.trim()
+    val startLabel = if (allDay) dateLabel else range.substringBefore('-').trim()
+    val endLabel = if (allDay || range.substringAfter('-', "").isBlank()) {
+        "日程"
+    } else {
+        range.substringAfter('-').trim()
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = agendaFill(),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            // 左列时间：宽度与课程卡一致（58dp），两个视图里时间列能对齐。
+            Column(modifier = Modifier.width(58.dp)) {
+                PrivacyText(
+                    startLabel,
+                    // 全天日程的左列是日期，比时刻小半号（14 → 13sp），不抢标题的注意力。
+                    fontSize = if (allDay) 13.sp else TextUnit.Unspecified,
+                    color = themePrimary(),
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                if (endLabel.isNotBlank()) {
+                    PrivacyText(
+                        endLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(48.dp)
+                    .background(accent, RoundedCornerShape(999.dp)),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PrivacyText(
+                        agenda.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    // 课程卡这个位置写「1-2 节」，日程写「编辑」：只有这两个字可点，
+                    // 整卡不再响应点击（点标题误进编辑是 v288 的毛病）。
+                    PrivacyText(
+                        "编辑",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = themePrimary(),
+                        modifier = Modifier.clickable(onClick = onEdit),
+                    )
+                }
+                PrivacyText(
+                    if (agenda.location.isNotBlank()) agenda.location else "无地点信息",
+                    // 地点比标题小半号（16 → 14sp），标题仍是这一行唯一的重心。
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** 日程里的一张课程卡：未上的课与已上的课共用这一套版式（v71）。 */
 @Composable
 private fun AgendaCourseCard(
     group: XmuScheduleGroup,
@@ -1486,14 +1760,27 @@ private fun AgendaCourseCard(
     // 不再各处分别取警示色或课程色。
     val examInk = examAccent()
     // 进行中的考试卡用淡红底 + 暗红描边，与文字同色系；课程卡保持原来的浅绿 / 绿边。
+    // 未进行中的考试卡也走「暗红描边 + 不透明浅底」，与作业 / 自定义日程同一套几何。
     val examSoft = examInk.copy(alpha = if (LocalXmuDarkTheme.current) 0.18f else 0.12f)
         .compositeOver(MaterialTheme.colorScheme.surface)
+    val examRestFill = examFill()
     val inProgressContainer = if (group.isExam) examSoft else themeSoftGreen()
     val inProgressBorder = if (group.isExam) examInk else AppSuccess
     Surface(
-        color = if (inProgress) inProgressContainer else MaterialTheme.colorScheme.surface,
+        color = when {
+            inProgress -> inProgressContainer
+            group.isExam -> examRestFill
+            else -> MaterialTheme.colorScheme.surface
+        },
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(if (inProgress) 2.dp else 1.dp, if (inProgress) inProgressBorder else MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(
+            if (inProgress) 2.dp else 1.dp,
+            when {
+                inProgress -> inProgressBorder
+                group.isExam -> examInk
+                else -> MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
         modifier = modifier
             .fillMaxWidth()
             .then(if (clickable) Modifier.clickable(onClick = onClick) else Modifier),
@@ -1509,7 +1796,7 @@ private fun AgendaCourseCard(
                     color = if (group.isExam) examInk else themePrimary(),
                     fontWeight = FontWeight.Bold,
                 )
-                // 收起态条带只有一行（44dp = 12 + 24 + 8），结束时间与地点 / 周次一起不画；
+                // v77/v78：收起态条带只有一行（44dp = 12 + 24 + 8），结束时间与地点 / 周次一起不画；
                 // 否则它正好落在下一张卡的上沿，会被切成半截。展开态仍完整显示。
                 if (showDetails) {
                     PrivacyText(formatXmuTime(group.endTime), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1569,15 +1856,15 @@ private fun AgendaCourseCard(
 }
 
 /**
- *已上过的课收成一摞，整块可点，点开后由外层改成正常平铺。
- * 步进 44dp；收起态条带只画一行「起始时间 / 课名 / 节次」。
+ *已上过的课收成一摞，整块可点，点开后由外层改成 v43 那样的正常平铺。
+ * v77 步进 46dp，v78 再收到 44dp；收起态条带只画一行「起始时间 / 课名 / 节次」。
  *
  * - 后面的卡 `showDetails = false`，只画「时间 / 课名 / 节次」顶部条带，不画结束时间、
  *地点与周次；露出的高度里根本不存在第二行文字，下半截由前一张卡完整遮住。
  *课名上方空白 12dp 保持不变、下方空白 8dp，文字位置不动。
  * - 半透明施加在「整摞合成后的一层」：卡在离屏缓冲里用不透明底色按先后绘制，后画的盖住
  *前画的，再把整层按 alpha 合成到页面。前卡半透明时透出的是页面背景，而不是它压住的
- *后卡内容；若把 alpha 逐张加在卡上，被压住的文字就会从前卡里透出来。
+ *后卡内容；若把 alpha 逐张加在卡上，被压住的文字就会从前卡里透出来（v69 踩过的坑）。
  * - 展开状态由外层用普通 remember 保存，离开日程页即销毁，回来自动收起。
  */
 @Composable
@@ -1607,7 +1894,7 @@ private fun AgendaPastCourseDeck(
 }
 
 /**
- * 自写 Layout，固定步进：第 i 张的顶部 = i * step。
+ * v71 起自写 Layout；v74 改为固定步进：第 i 张的顶部 = i * step。
  * 后提交的卡片画在上层，底色不透明，因此完整遮住前一张被压住的部分。
  * 整摞的半透明由外层统一施加，不在这里逐张设 alpha。
  */
@@ -1796,7 +2083,7 @@ private fun ScheduleCourseDetails(
  * 颜色刻意压得偏灰，避免大面积高饱和色块压过文字。
  *
  * 第 6 档原为灰青 `#7F9FA7`，与灰绿 `#91AE9F` 在淡底上几乎分不出（实测 ΔE 1.7），
- * 第 6 档为淡粉带一点紫的 `#C0A6B8`，色相 318°，与灰绿实色条一眼可分。
+ * 用户指定换成淡粉带一点紫的 `#C0A6B8`，色相从 190° 拉到 318°，实色条一眼可分。
  */
 internal val SCHEDULE_COLOR_PALETTE = listOf(
     Color(0xFF8EA9BE), // 1 灰蓝
@@ -1828,7 +2115,7 @@ internal fun normalizeScheduleBrackets(value: String): String =
     value.replace('（', '(').replace('）', ')')
 
 /** 周课表格子专用：括号规范化 + 删「楼」字（窄列省空间）。
- * 日程、明日课程、下一节课、详情、桌面小组件都不删「楼」。 */
+ *2026-11-11 v8：日程、明日课程、下一节课、详情、桌面小组件都不再删「楼」。 */
 internal fun sanitizeScheduleDisplay(value: String): String =
     normalizeScheduleBrackets(value).replace("楼", "")
 
@@ -1854,7 +2141,7 @@ internal const val SCHEDULE_NO_ROOM_TEXT = "无教室信息"
 
 /**
  * 周课表缩放：内部保存的是真实缩放值，界面显示值 = 缩放值 / [GRID_SCALE_BASE] * 100，
- * 即默认值 0.75 显示为 100%。
+ * 即默认值 0.75 显示为 100%（v11 起把默认点重标为 100%）。
  *显示上限由 200% 收到 150%，对应真实缩放上限 [MAX_GRID_SCALE]（0.25~1.125）。
  */
 internal const val GRID_SCALE_BASE = 0.75f
@@ -1891,31 +2178,31 @@ internal fun weekdayName(weekday: Int): String = when (weekday) {
  * 边框用 outlineVariant 低透明度，避免四块框线太重把弹窗压得很闷。
  */
 /**
- *调课弹窗专用紫色配色：背景统一用紫色。
- * 弹窗底色最深、每块浅一档，块内选中的键再用一档更亮的紫，层次靠明度区分而不靠灰边。
+ *调课弹窗配色 —— 原来整块用紫色（用户当次要求），v282 起按全局规则「所有弹窗白底」统一成中性白，
+ * 层次靠灰阶而不是色相区分。调课将在下一批整体重做，这里先只换色不动结构。
  */
 @Composable
 private fun swapPurpleBg(): Color =
-    if (LocalXmuDarkTheme.current) Color(0xFF211932) else Color(0xFFEDE4FA)
+    if (LocalXmuDarkTheme.current) Color(0xFF1E1E22) else Color(0xFFFFFFFF)
 
 @Composable
 private fun swapPurpleSection(): Color =
-    if (LocalXmuDarkTheme.current) Color(0xFF2C2342) else Color(0xFFF8F3FE)
+    if (LocalXmuDarkTheme.current) Color(0xFF26262B) else Color(0xFFF7F8FA)
 
 @Composable
 private fun swapPurpleSoft(): Color =
-    if (LocalXmuDarkTheme.current) Color(0xFF43325F) else Color(0xFFE3D4F8)
+    themePrimarySoft()
 
 @Composable
 private fun swapPurpleInk(): Color =
-    if (LocalXmuDarkTheme.current) Color(0xFFD8C6F4) else Color(0xFF4B2A85)
+    if (LocalXmuDarkTheme.current) Color(0xFFE8E8EC) else Color(0xFF23252B)
 
 @Composable
 private fun swapPurpleLine(): Color =
-    if (LocalXmuDarkTheme.current) Color(0xFF4C3E68) else Color(0xFFDDCEF1)
+    MaterialTheme.colorScheme.outlineVariant
 
 /**
- *目标周次 / 目标星期 / 目标节次的框色与字色：#E9F2FB 框、#1C3F6A 字。
+ *目标周次 / 目标星期 / 目标节次的框色与字色 —— 用户指定 #E9F2FB 框、#1C3F6A 字。
  * 深色主题下等亮度的深蓝底 + 浅蓝字，否则浅蓝块在暗底上会刺眼。
  */
 @Composable
@@ -2256,11 +2543,8 @@ private fun SwapCourseDialog(
         setSlots(slots.filterIndexed { slotIndex, _ -> slotIndex != index })
     }
 
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        containerColor = swapPurpleBg(),
-        titleContentColor = swapPurpleInk(),
-        textContentColor = swapPurpleInk(),
         title = { PrivacyText("调课") },
         text = {
             Column(

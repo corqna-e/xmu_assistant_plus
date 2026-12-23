@@ -5,7 +5,11 @@
 <paths>
     <files-path name="shared_images" path="images/" />
     <cache-path name="exports" path="exports/" />
+    <!--作业/提交预览临时下载目录（cacheDir/homework_previews）：只暴露给系统预览应用。 -->
+    <cache-path name="homework_previews" path="homework_previews/" />
     <!--课件下载目录（getExternalFilesDir/Download）供「打开下载目录」授权使用，
          只暴露这一个子目录，不扩大到外部存储根。 -->
     <external-files-path name="downloads" path="Download/" />
+    <!--应用内更新的安装包（filesDir/updates）只暴露给系统安装器，用于授予读取权限。 -->
+    <files-path name="updates" path="updates/" />
 </paths>

@@ -19,10 +19,6 @@
 -keep class com.sun.mail.smtp.SMTPTransport { *; }
 -keep class com.sun.mail.handlers.** { *; }
 
-# Robolectric/测试类不进 release，防误报
--dontwarn org.robolectric.**
--dontwarn org.junit.**
-
 # Kotlin Metadata 保留（Compose/反射元数据）
 -keepclassmembers class kotlin.Metadata { *; }
 

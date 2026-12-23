@@ -191,7 +191,7 @@ class CoursewareClient private constructor(
                 }
             }
         } catch (error: Throwable) {
-            // 首个 future 失败即整批上抛，但此前已 submit 的其余任务
+            // 体检报告 §6-OPT2：首个 future 失败即整批上抛，但此前已 submit 的其余任务
             // 仍会逐个对（可能已失效的）会话发请求——会话过期瞬间就是几十个必败请求的
             // 风暴 + 非守护线程滞留。shutdownNow 清空队列并中断在途任务。
             executor.shutdownNow()
@@ -202,7 +202,7 @@ class CoursewareClient private constructor(
     }
 
     /**
-     * @param courseFolder 课程名+学期，公共下载目录内的子文件夹名；空串退回根目录（兼容旧调用）。
+     * @param courseFolder v54：课程名+学期，公共下载目录内的子文件夹名；空串退回根目录（兼容测试与旧调用）。
      */
     fun download(item: CoursewareUiItem, courseFolder: String = ""): String {
         val directory = downloadDirectory
@@ -350,7 +350,7 @@ class CoursewareClient private constructor(
     /**
      *唯一落点 = 公共「下载/xmu助手plus」（与长图、证明 PDF 同一目录，按课程分子文件夹）。
      *
-     * 此前的逻辑是「有授权写授权目录、没授权写公共目录」，实机表现为同一次
+     * v48 之前的逻辑是「有授权写授权目录、没授权写公共目录」，实机表现为同一次
      * 下载的文件被劈成两处（授权文件夹一份、另一个新建的子文件夹一份），
      * 用户根本找不到。而 Android 10 起写公共下载目录本就不需要任何授权，
      * 也没有必要再让用户选目录：统一写公共目录，一处落点，无歧义。

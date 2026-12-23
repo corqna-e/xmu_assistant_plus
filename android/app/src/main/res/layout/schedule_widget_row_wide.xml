@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--宽版今日课程行字号同步放大；明日课程区域不受影响。 -->
+<!--v79：宽版今日课程行字号同步放大；明日课程区域不受影响。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_row"
     android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -18,4 +18,9 @@
         android:layout_weight="1" android:layout_marginStart="8dp" android:textSize="12sp"
         android:textColor="@color/widget_secondary_text" android:includeFontPadding="false"
         android:maxLines="1" android:ellipsize="end" />
+    <!--右端贴边的类型标记：只有日程行显示「日程」，课程/作业行隐藏。 -->
+    <TextView android:id="@+id/row_kind" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:layout_marginStart="4dp" android:textSize="12sp"
+        android:textColor="@color/widget_accent" android:includeFontPadding="false"
+        android:maxLines="1" android:visibility="gone" />
 </LinearLayout>

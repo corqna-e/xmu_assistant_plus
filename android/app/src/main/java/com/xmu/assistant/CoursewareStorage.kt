@@ -16,24 +16,24 @@ import java.io.File
 import java.util.Locale
 
 /**
- * 课件不再单独占一个目录，与成绩长图、绩点证明 PDF 统一放进
+ * v144：课件不再单独占一个目录，与成绩长图、绩点证明 PDF 统一放进
  * 「下载/xmu助手plus」（见 [EXPORT_FOLDER_NAME]），课件再按课程分子文件夹。
  *
- * 旧目录（旧版本写出的「下载/xmu助手课件」）的识别与搬移全部移除。
+ * v150：旧目录（v143 及以前写出的「下载/xmu助手课件」）的识别与搬移全部移除。
  * 换过安装来源后旧文件属于上一个 uid，Android 11 起平台拒绝读取，零授权没有任何解法；
  * 留着入口只会让用户点一个必定失败的按钮。旧文件请用户自行在文件管理器处理。
  */
 
 /**
- * 课件保存目录。
+ * 课件保存目录（v50 重做）。
  *
- * 下载走 Storage Access Framework：点「下载」先弹引导，让用户选一次目录并点
+ * v18~v49 走 Storage Access Framework：点「下载」先弹引导，让用户选一次目录并点
  * 「允许使用此文件夹」，课件写进授权目录。实机反馈这套流程有两大问题：
  * 一次下载的文件被劈成两处（授权目录一份、公共下载一份），用户找不到；
  * 而 Android 10 起其实根本不需要授权 —— 应用可以通过 MediaStore 往公共
  * 「下载」目录写文件，不申请任何存储权限、也不需要用户选目录。
  *
- * 改为公共下载目录写入；与成绩长图、绩点证明 PDF 统一到
+ * v50 起改为公共下载目录写入；v144 起与成绩长图、绩点证明 PDF 统一到
  * 「下载/xmu助手plus」，课件再按课程分子文件夹。
  * - Android 10 及以上（API 29+）：MediaStore.Downloads + RELATIVE_PATH 写入，
  *零权限、零授权；文件在「文件管理 → 下载 → xmu助手plus」里直接可见。
@@ -170,7 +170,7 @@ internal object CoursewareStorage {
 
     /**
      * 把已落盘的文件发布到公共「下载/xmu助手plus/<课程文件夹>」，同名覆盖。
-     * @param courseFolder 课程名+学期生成的子文件夹；空串则退回根目录（兼容旧调用）。
+     * @param courseFolder v54：课程名+学期生成的子文件夹；空串则退回根目录（兼容旧调用）。
      * 返回 false 表示没有写入成功，调用方应如实报错（文件仍留在中转目录）。
      */
     fun publishToPublicDownloads(context: Context, file: File, courseFolder: String = ""): Boolean {
@@ -237,7 +237,7 @@ internal object CoursewareStorage {
 
     /**
      * 打开课件所在目录（交给系统文件管理器），失败返回 false 由调用方给文字指引。
-     * 先定位到「下载/xmu助手plus」本身（统一目录），部分文件管理器不认这个
+     * v144 起先定位到「下载/xmu助手plus」本身（统一目录），部分文件管理器不认这个
      * tree URI 时退回主存储的 Download 目录。
      */
     fun openFolder(context: Context): Boolean {

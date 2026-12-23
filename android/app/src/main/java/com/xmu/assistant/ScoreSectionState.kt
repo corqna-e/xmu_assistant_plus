@@ -63,8 +63,11 @@ internal class ScoreSectionState(
 ) {
     private val persistenceGate = LatestSnapshotWriteGate()
 
+    /** 点击「刷新情况 → 成绩排名」时，等成绩刷新结束后再接着算排名；避免两路同时打教务续登。 */
+    private var pendingRankAll = false
+
     /**
-     * 长图分享节流：同一份成绩在 1 分钟内只落一次文件。
+     * 长图分享节流（v144）：同一份成绩在 1 分钟内只落一次文件。
      *
      * 每次点分享都会生成新 PNG 落到公开目录，连点或反复分享会堆出一串几乎相同的图。
      * 这里按「成绩快照版本 + 1 分钟窗口」复用上次写出的 uri：窗口内没刷新过成绩，
@@ -99,6 +102,16 @@ internal class ScoreSectionState(
      * 强制刷新成绩。登录/恢复在途时禁止并发刷新：成绩刷新内部可能触发 academic CAS 续登，
      *与 TronClass 登录并发会打两个身份域。
      */
+    /** 刷新情况「成绩排名」：先刷成绩，成功后再逐个范围（间隔 30 秒）计算并缓存排名。 */
+    fun refreshScoresAndRanks() {
+        if (ranking.batchRunning) {
+            show("排名正在计算中，请稍候")
+            return
+        }
+        if (!refresh()) return
+        pendingRankAll = true
+    }
+
     fun refresh(): Boolean {
         if (accountTransitionInProgress()) {
             show("登录处理中，请稍候")
@@ -134,6 +147,7 @@ internal class ScoreSectionState(
             )
         } catch (error: Exception) {
             loading = false
+            pendingRankAll = false
             requestGate.finish("scores")
             refreshError = refreshFailureMessage(error)
             showError("成绩读取失败：$refreshError")
@@ -171,8 +185,13 @@ internal class ScoreSectionState(
                             else -> "成绩已读取 ${records.size} 门"
                         },
                     )
+                    if (pendingRankAll) {
+                        pendingRankAll = false
+                        ranking.computeAllRanges()
+                    }
                 }
                 result.onFailure { error ->
+                    pendingRankAll = false
                     // 失败路径也回写续登后的 cookie（受 epoch 保护）：
                     // 避免下次仍用旧 cookie 再触发一次 CAS 续登（风控暴露翻倍）。
                     // 登录被服务端拒绝/限流（AcademicLoginBlockedException）时
@@ -317,6 +336,7 @@ internal class ScoreSectionState(
     fun clearAll() {
         // setter 只执行同步本地写入；返回后调用方才可清 prefs，防止旧写复活缓存。
         persistenceGate.invalidateAndWait()
+        pendingRankAll = false
         ranking.clearAll()
         scoreRecords = emptyList()
         loading = false

@@ -2,40 +2,39 @@
 # 修改版本只动这里；依赖引用见 app/build.gradle.kts
 [versions]
 pdfbox = "2.0.27.0"
-agp = "8.5.2"
-kotlin = "1.9.24"
-composeCompiler = "1.5.14"
-activityCompose = "1.9.2"
-material3 = "1.3.0"
-composeUi = "1.7.2"
-coreKtx = "1.13.1"
-securityCrypto = "1.1.0-alpha06"
+agp = "8.9.3"
+kotlin = "2.1.21"
+composeBom = "2025.05.01"
+activityCompose = "1.10.1"
+coreKtx = "1.16.0"
+securityCrypto = "1.1.0"
 androidMail = "1.6.7"
 okhttp = "4.12.0"
-junit = "4.13.2"
-orgJson = "20240303"
-robolectric = "4.14.1"
-work = "2.9.1"
+work = "2.10.1"
+camera = "1.4.2"
+zxing = "3.5.3"
 
 [libraries]
 pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfbox" }
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
-androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3", version.ref = "material3" }
-androidx-compose-ui = { group = "androidx.compose.ui", name = "ui", version.ref = "composeUi" }
-androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview", version.ref = "composeUi" }
-androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4", version.ref = "composeUi" }
-androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest", version.ref = "composeUi" }
+androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
 android-mail = { group = "com.sun.mail", name = "android-mail", version.ref = "androidMail" }
 android-activation = { group = "com.sun.mail", name = "android-activation", version.ref = "androidMail" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
-junit = { group = "junit", name = "junit", version.ref = "junit" }
-org-json = { group = "org.json", name = "json", version.ref = "orgJson" }
-robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
+# 扫码签到：CameraX 取预览帧 + ZXing 本地解码。不引入 ML Kit / Play 服务，离线可用。
+androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camera" }
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camera" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camera" }
+androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camera" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

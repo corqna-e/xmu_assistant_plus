@@ -41,12 +41,21 @@ internal class HomeActions(
     private val courseWrites: CoursesWritePath,
     private val setPendingSessionRetry: (ModuleReadRetry?) -> Unit,
     private val setCookieHeader: (String) -> Unit,
+    /** 登录成功才把界面账号/密码切到新账号；失败保持原登录态显示，不把输入值当已登录身份。 */
+    private val setUsername: (String) -> Unit,
+    private val setPassword: (String) -> Unit,
     private val setLoggedIn: (Boolean) -> Unit,
     private val setStartupSessionReady: (Boolean) -> Unit,
     private val clearLoggedOutUi: () -> Unit,
+    /** 换号登录成功立刻清掉上一账号的作业内存态与在飞任务，避免旧列表闪现/挡住加载态。 */
+    private val clearHomeworkForAccountSwitch: () -> Unit,
     private val refreshMonitorHealth: () -> Unit,
+    /** 登录成功 → 触发唯一一次的全量刷新（v213 起自动刷新全部下线，见 MainActivity）。 */
+    private val requestFullRefresh: () -> Unit,
     /**手动登录（含切换账号）成功 → 跳「使用准备与教程」页，不再只限首次。 */
     private val onLoginTutorial: () -> Unit,
+    /** 登录成功后启动各学年排名的第一次抓取（静默，一次冷启动只处理一档）。 */
+    private val onRankFirstFetch: () -> Unit,
 ) {
     // 写路径组解构回原名（B6 第二批）：方法体既有调用点零改动。
     private val setMonitorTransitionId = monitorWrites.setMonitorTransitionId
@@ -64,6 +73,8 @@ internal class HomeActions(
         password: String,
         accountTransitionInProgress: Boolean,
         monitorTransitionId: Long,
+        /** 从已记住账号登录/切换：跳过权限检查引导（用户口径）。 */
+        skipPermissionCheck: Boolean = false,
     ) {
         if (accountTransitionInProgress) return
         if (username.isBlank() || password.isBlank()) {
@@ -87,6 +98,7 @@ internal class HomeActions(
             accountPassword,
         ) ?: run {
             ProcessSessionRecovery.coordinator.finishAutoLogin(loginToken)
+            showWarning("登录状态异常，请重试或重启应用")
             return
         }
         setAccountTransitionInProgress(true)
@@ -94,7 +106,16 @@ internal class HomeActions(
         workScope.launchStartupSessionWork(
             onFinished = { ProcessSessionRecovery.coordinator.finishAutoLogin(loginToken) },
         ) {
-            runCatching { TronclassLogin().login(accountUsername, accountPassword) }
+            runCatching {
+                val result = TronclassLogin().login(accountUsername, accountPassword)
+                // 登录回包成功不等于会话可用：未登录状态下直接切号偶发拿到空会话，
+                // 界面先变成「已登录」、之后所有请求才 401。这里用与各业务客户端
+                // 同一套探活确认一次，明确失效就按登录失败处理（UNKNOWN 不判死，网络差时别误杀）。
+                if (SessionHealthProbe().check(result.cookieHeader) == SessionHealth.EXPIRED) {
+                    error("登录未生效，请重新登录")
+                }
+                result
+            }
                 .onSuccess { result ->
                     withContext(Dispatchers.Main) {
                         try {
@@ -107,8 +128,13 @@ internal class HomeActions(
                             settings.username = accountUsername
                             settings.password = accountPassword
                             settings.cookieHeader = result.cookieHeader
+                            setUsername(accountUsername)
+                            setPassword(accountPassword)
                             // 记住账号密码（仅本机，可关）：供快速切换/重登使用
                             settings.rememberAccount(accountUsername, accountPassword)
+                            // 作业内存态与在飞任务按会话立刻清空：新账号若无本地缓存必须显示加载中，
+                            // 绝不能沿用上一个账号的列表，也不能被旧 attempted/networkFetched 挡住拉取。
+                            clearHomeworkForAccountSwitch()
                             // 换账号登录：清掉上一个账号的教务(ids/jw) cookie 与全部数据残留
                             // （成绩持久化、课表、考试、提醒、桌面小卡片、课程缓存），
                             // 否则 B 账号直接看到 A 的成绩/课表/考试，A 的提醒继续对 B 触发（串号/串提醒）。
@@ -152,12 +178,15 @@ internal class HomeActions(
                             settings.monitorLastCheckMillis = 0L
                             settings.monitorConsecutiveFailures = 0
                             settings.monitorLastError = ""
-                            // 按学期手动周次校准随账号清理（登出路径同款，防 B 账号
-                            // 继承 A 的基准导致周次错位）
-                            settings.clearManualAcademicWeeks()
+                            // 手动周次按用户口径不再随登录/登出清除：刷新成功后由新数据覆盖。
+                            // 取舍：换账号后、首次刷新完成前会短暂显示上一账号同步过的周次。
                             settings.markLoginSucceeded()
-                            // 每次手动登录都进「使用准备与教程」（原来仅安装后首次）
-                            onLoginTutorial()
+                            // App 登录/切号成功：网站与 App 共用统一认证，必须清掉网站旧会话并置位，
+                            // 网站页下次进入时重建 WebView 并按当前 App 账号重登（跟随模式才真正跟随）。
+                            settings.webSessionInvalidated = true
+                            WebLoginCookieCleaner.clear(activity)
+                            // 已记住账号再次登录/切换不再跳权限检查；新账号首次登录仍引导。
+                            if (!skipPermissionCheck) onLoginTutorial()
                             setCookieHeader(result.cookieHeader)
                             setLoggedIn(true)
                             setStartupSessionReady(true)
@@ -168,6 +197,10 @@ internal class HomeActions(
                             refreshMonitorHealth()
                             setAccountTransitionInProgress(false)
                             setBusy(BusyStates.IDLE)
+                            // 唯一一次全量刷新放在这里：登录成功、transition 已复位，
+                            // 各模块此刻拿到的 cookie 与登录态才是一致的。
+                            requestFullRefresh()
+                            onRankFirstFetch()
                             show("登录成功")
                         } finally {
                             ProcessSessionRecovery.coordinator.finishAutoLogin(loginToken)

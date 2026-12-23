@@ -10,6 +10,8 @@ const val THEME_MODE_SYSTEM = "system"
 const val THEME_MODE_LIGHT = "light"
 /** 外观主题模式常量：强制深色。 */
 const val THEME_MODE_DARK = "dark"
+/** 教评助手默认评语（可在运行弹窗里修改，写回本机设置）。 */
+const val DEFAULT_EVAL_COMMENT = "教学准备充分，讲解清晰，课堂互动良好。"
 
 /** 故障转移提醒的已提醒记录上限（同一场签到只提醒一次，历史只留最近若干条）。 */
 const val ROLLCALL_FAILOVER_HISTORY = 50
@@ -39,6 +41,14 @@ class AssistantSettings private constructor(
         if (!active()) false else prefs.edit().putString("rank_cache_json", value).commit()
     }
 
+    /**
+     * 各学年排名「第一次抓取」的完成记录：按账号保存「学年 + 含否校选」的键。
+     * 只记已经成功取回结果的档位，失败下次冷启动继续，绝不重复提交已成功的申请。
+     */
+    var rankFirstFetchJson: String
+        get() = prefs.getString("rank_first_fetch_json", "").orEmpty()
+        set(value) = prefs.edit().putString("rank_first_fetch_json", value).apply()
+
     var username: String
         get() = prefs.getString("username", "") ?: ""
         set(value) = prefs.edit().putString("username", value).apply()
@@ -46,6 +56,55 @@ class AssistantSettings private constructor(
     var password: String
         get() = prefs.getString("password", "") ?: ""
         set(value) = prefs.edit().putString("password", value).apply()
+
+    /**
+     * 负一屏「统一认证」网页登录信息。
+     *
+     * 与 App 自己的登录账号分开存：网页登录只用来往统一认证表单里填，不参与教务 CAS 登录链路，
+     * 换掉它不该影响 App 的登录态，反过来也一样。同落在加密 prefs 里，随 Keystore 一起受保护。
+     */
+    var webLoginUser: String
+        get() = prefs.getString("web_login_user", "") ?: ""
+        set(value) = prefs.edit().putString("web_login_user", value).apply()
+
+    var webLoginPassword: String
+        get() = prefs.getString("web_login_password", "") ?: ""
+        set(value) = prefs.edit().putString("web_login_password", value).apply()
+
+    /** 是否把密码也填进统一认证表单；关掉后只填账号。 */
+    var webLoginFillPassword: Boolean
+        get() = prefs.getBoolean("web_login_fill_password", true)
+        set(value) = prefs.edit().putBoolean("web_login_fill_password", value).apply()
+
+    /**
+     * 网站自动填充身份是否跟随 App 登录账号。默认跟随（旧口径）；
+     * 用户在「更多 → 切换 ids 账号」里选了某个已记住账号后转为 false，
+     * 此时只读 webLoginUser/webLoginPassword，不再被 App 账号覆盖。
+     */
+    var webLoginFollowApp: Boolean
+        get() = prefs.getBoolean("web_login_follow_app", true)
+        set(value) = prefs.edit().putBoolean("web_login_follow_app", value).apply()
+
+    /** 退出登录后置位：网站页下次进入时丢弃旧 URL 与旧会话，清掉后复位。 */
+    var webSessionInvalidated: Boolean
+        get() = prefs.getBoolean("web_session_invalidated", false)
+        set(value) = prefs.edit().putBoolean("web_session_invalidated", value).apply()
+
+    /** 教评助手配置：评语框补入的评语，以及评分是否优先取最高档（仅本机保存）。 */
+    var evalAssistantComment: String
+        get() = prefs.getString("eval_assistant_comment", "").orEmpty().ifBlank { DEFAULT_EVAL_COMMENT }
+        set(value) = prefs.edit()
+            .putString("eval_assistant_comment", value.trim().ifBlank { DEFAULT_EVAL_COMMENT })
+            .apply()
+
+    var evalAssistantPreferHigh: Boolean
+        get() = prefs.getBoolean("eval_assistant_prefer_high", true)
+        set(value) = prefs.edit().putBoolean("eval_assistant_prefer_high", value).apply()
+
+    /** 上一次真正填入过统一认证表单的网站账号；App 未登录时用它作为默认身份。 */
+    var lastWebLoginAccount: String
+        get() = prefs.getString("last_web_login_account", "") ?: ""
+        set(value) = prefs.edit().putString("last_web_login_account", value).apply()
 
     var cookieHeader: String
         get() = prefs.getString("cookie_header", "") ?: ""
@@ -57,7 +116,7 @@ class AssistantSettings private constructor(
         set(value) = prefs.edit().putBoolean("auto_monitor_window", value).apply()
 
     /**周课表缩放值（真实缩放 0.25~1.125，默认 0.75 = 显示 100%），跨重启自动记住。
-     *上限随滑动条收到 150%，旧版本存下的更大值读回时被夹到新上限。 */
+     *v40：上限随滑动条收到 150%，旧版本存下的更大值读回时被夹到新上限。 */
     var scheduleGridScale: Float
         get() = prefs.getFloat("schedule_grid_scale", GRID_SCALE_BASE)
             .coerceIn(MIN_GRID_SCALE, MAX_GRID_SCALE)
@@ -98,6 +157,31 @@ class AssistantSettings private constructor(
         saveSavedAccounts(next)
     }
 
+    /** 删除一个已记住的账号；当前登录中的账号不受影响（凭据仍留在 settings）。 */
+    fun removeSavedAccount(username: String) {
+        if (username.isBlank()) return
+        saveSavedAccounts(savedAccounts().filterNot { it.first == username })
+    }
+
+    /** 新增一个记住的账号（不改当前登录态）；已存在则更新其密码。 */
+    fun addSavedAccount(username: String, password: String) {
+        if (username.isBlank() || password.isBlank()) return
+        val next = listOf(username to password) + savedAccounts().filterNot { it.first == username }
+        saveSavedAccounts(next.take(10))
+    }
+
+    /** 编辑已记住账号：原学号定位记录，可同时改学号和密码。 */
+    fun updateSavedAccount(oldUsername: String, newUsername: String, password: String) {
+        if (oldUsername.isBlank() || newUsername.isBlank() || password.isBlank()) return
+        val next = savedAccounts().map {
+            if (it.first == oldUsername) newUsername to password else it
+        }
+        // 改学号后若与另一条撞号，保留编辑后的这一条，去掉重复的旧条。
+        val deduped = LinkedHashMap<String, String>()
+        next.forEach { (u, p) -> deduped[u] = p }
+        saveSavedAccounts(deduped.toList().take(10))
+    }
+
     private fun saveSavedAccounts(accounts: List<Pair<String, String>>) {
         val arr = org.json.JSONArray()
         accounts.forEach { (u, p) ->
@@ -131,6 +215,31 @@ class AssistantSettings private constructor(
         set(value) = prefs.edit().putString("schedule_cache_json", value).apply()
 
     /**
+     * 刷新情况：最近一次成功刷新时间，跨启动保留。键为刷新分组标题。
+     * 只用于列表里的「更新于 …」说明；右侧徽章另按本次启动是否更新判断。
+     */
+    fun refreshHistoryMillis(key: String): Long {
+        if (key.isBlank()) return 0L
+        val raw = prefs.getString("refresh_history_json", "").orEmpty()
+        if (raw.isBlank()) return 0L
+        return runCatching { org.json.JSONObject(raw).optLong(key, 0L) }.getOrDefault(0L)
+    }
+
+    /** 记录分组的最近成功刷新时间；只前进不回退。 */
+    fun recordRefreshHistory(key: String, millis: Long) {
+        if (key.isBlank() || millis <= 0L) return
+        val raw = prefs.getString("refresh_history_json", "").orEmpty()
+        val obj = if (raw.isBlank()) {
+            org.json.JSONObject()
+        } else {
+            runCatching { org.json.JSONObject(raw) }.getOrElse { org.json.JSONObject() }
+        }
+        if (millis <= obj.optLong(key, 0L)) return
+        obj.put(key, millis)
+        prefs.edit().putString("refresh_history_json", obj.toString()).apply()
+    }
+
+    /**
      * 外观主题模式："system" 跟随系统 / "light" 强制浅色 / "dark" 强制深色。
      * 默认跟随系统，保持旧行为。
      */
@@ -148,7 +257,7 @@ class AssistantSettings private constructor(
 
     /**
      * 隐私模式的自定义换词规则（JSON，见 [decodePrivacyRules]）。
-     * 空串 = 用默认词表（「课」默认不替换，故换了新键，避免旧存档把默认值压回去）；用户在外观页逐条开关/改词后写入。属于显示偏好，非敏感数据。
+     * 空串 = 用默认词表（v107 起「课」默认不替换，故换了新键，避免旧存档把默认值压回去）；用户在外观页逐条开关/改词后写入。属于显示偏好，非敏感数据。
      */
     var privacyRules: String
         get() = prefs.getString("privacy_rules_v2", "") ?: ""
@@ -163,8 +272,8 @@ class AssistantSettings private constructor(
         set(value) = prefs.edit().putBoolean("privacy_title_masked", value).apply()
 
     /**
-     * 隐私模式下是否把成绩页的 rank 数字换成等长星号（默认开）。
-     * 关掉后排名按真实数字显示；开着时点一下数字仍可临时查看。属于显示偏好，非敏感数据。
+     * 隐私模式下是否隐藏成绩页的 rank 与名次整块（默认开）。
+     * 关掉后按真实数字显示；开启后没有点击展开入口。属于显示偏好，非敏感数据。
      */
     var privacyRankMasked: Boolean
         get() = prefs.getBoolean("privacy_rank_masked", true)
@@ -174,6 +283,19 @@ class AssistantSettings private constructor(
     var examReminderEnabled: Boolean
         get() = prefs.getBoolean("exam_reminder_enabled", false)
         set(value) = prefs.edit().putBoolean("exam_reminder_enabled", value).apply()
+
+    /**
+     * 启动时自动检查更新（默认关）。开启后每 24 小时最多联网一次，
+     * 有新版本才弹窗；关掉时只在「关于 → 检查更新」里手动查。
+     */
+    var autoCheckUpdate: Boolean
+        get() = prefs.getBoolean("auto_check_update", false)
+        set(value) = prefs.edit().putBoolean("auto_check_update", value).apply()
+
+    /** 上次自动检查更新的时刻（毫秒），用于 24 小时节流。 */
+    var updateCheckedAtMillis: Long
+        get() = prefs.getLong("update_checked_at", 0L)
+        set(value) = prefs.edit().putLong("update_checked_at", value).apply()
 
     /** 考试提前提醒分钟数（0-EXAM_REMINDER_MAX_MINUTES，默认 30；支持提前 1 天等长提前量）。 */
     var examReminderAdvanceMinutes: Int

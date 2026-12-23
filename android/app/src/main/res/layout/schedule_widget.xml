@@ -66,7 +66,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        <!--底部明日课程预告 —— 与今日课程用一条分隔线和次要色区分。 -->
+        <!--v57：底部明日课程预告 —— 与今日课程用一条分隔线和次要色区分。 -->
         <LinearLayout
             android:id="@+id/widget_tomorrow_box"
             android:visibility="gone"

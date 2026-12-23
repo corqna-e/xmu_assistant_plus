@@ -1,0 +1,12 @@
+<!-- 脚本：一对尖括号，表示页内执行脚本。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M9.5,7.5 L5,12 L9.5,16.5"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="@android:color/transparent" android:strokeColor="#083B6F" />
+    <path android:pathData="M14.5,7.5 L19,12 L14.5,16.5"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="@android:color/transparent" android:strokeColor="#083B6F" />
+</vector>

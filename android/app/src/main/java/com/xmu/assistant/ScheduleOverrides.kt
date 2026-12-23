@@ -13,7 +13,7 @@ internal data class ScheduleCourseOverride(
     val weeks: String,
     /**
      * 生效周次：null 表示该课程整学期所有周次（详情页「修改安排」与旧数据的语义），
-     * 具体数字表示只调整这一周的那一次课（「调课」按周生效）。
+     * 具体数字表示只调整这一周的那一次课（v40 起「调课」按周生效）。
      */
     val scopeWeek: Int? = null,
     /**
@@ -125,6 +125,13 @@ internal class ScheduleOverrideStore(context: Context) {
     /**该课程在 [week] 这一周是否已被标记删除。 */
     fun isWeekCancelled(termCode: String, group: XmuScheduleGroup, week: Int): Boolean = synchronized(lock) {
         readAll().any { it.matches(termCode, group, week) && it.value.deleted }
+    }
+
+    /** 清空本机全部调课覆盖（含单周停课）；「清除本机自定义数据」入口调用。 */
+    fun clearAll() = synchronized(lock) {
+        prefs.edit().remove(KEY_OVERRIDES).commit()
+        cachedRaw = null
+        cachedItems = emptyList()
     }
 
     private fun readAll(): List<StoredScheduleOverride> {
@@ -306,6 +313,12 @@ internal class ScheduleWeekMoveStore(context: Context) {
         val removed = all.removeAll { it.matchesAnchor(termCode, original) }
         if (removed) writeAll(all)
         return removed
+    }
+
+    /** 清空本机全部跨周搬课；「清除本机自定义数据」入口调用。 */
+    @Synchronized
+    fun clearAll() {
+        prefs.edit().remove(KEY_MOVES).commit()
     }
 
     /** 别周搬到 [week] 的那些课；返回（原始锚点组, 搬过来之后用于显示的组）。 */

@@ -1,57 +1,89 @@
 package com.xmu.assistant
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-/** 「立即进行当前签到」按钮：固定深蓝底 + 白字，浅色/深色都用同一块色（与底栏选中蓝同源）。 */
-private val ImmediateSignInBlue = Color(0xFF23508C)
+/** 签到弹窗内页卡的渐变底色：主题浅蓝到白，浅色/深色都压得住文字。 */
+@Composable
+private fun rollcallCardBrush(): Brush = Brush.linearGradient(
+    listOf(themePrimarySoft(), MaterialTheme.colorScheme.surface),
+)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RollcallStatusPage(
     events: List<RollcallEvent>,
@@ -69,15 +101,278 @@ internal fun RollcallStatusPage(
     forceAnswering: Boolean = false,
     /** 点「立即进行当前签到」：无视策略与开关，直接提交当前进行中的签到。 */
     onForceAnswer: () -> Unit = {},
+    /** 正在手动提交的记录 ID：只置灰该条的按钮。 */
+    manualAnsweringId: String? = null,
+    /** 数字签到：用户自己输入的签到码。 */
+    onAnswerNumber: (String, String) -> Unit = { _, _ -> },
+    /** 雷达签到：按手机当前位置提交。 */
+    onAnswerGps: (String) -> Unit = {},
+    /** 雷达签到：按本课程已保存的首选坐标提交。 */
+    onAnswerStored: (String) -> Unit = {},
+    /** 二维码签到：进扫码页。 */
+    onScan: (String) -> Unit = {},
     onRefresh: () -> Unit,
+    /** 签到以底部弹窗呈现，下拉/返回由此退出。 */
+    onDismiss: () -> Unit = {},
+) {
+    // ---- 签到演练 ----
+    // 没有进行中的签到时，三种手动提交方式根本没法验证：平台不会给一条假记录。
+    // 演练数据只在本页渲染，所有提交动作都不发请求，用来检查布局、输入与按钮状态。
+    var demoMode by remember { mutableStateOf(false) }
+    var demoNotice by remember { mutableStateOf("") }
+    var demoAnsweredIds by remember { mutableStateOf(setOf<String>()) }
+    val demoEvents = remember {
+        listOf(
+            RollcallEvent("demo:number", "高等数学（演练）", "演练数据", "数字签到", "on_call"),
+            RollcallEvent("demo:radar", "大学物理（演练）", "演练数据", "雷达签到", "on_call"),
+            RollcallEvent("demo:qr", "形势与政策（演练）", "演练数据", "二维码签到", "on_call"),
+        )
+    }
+    fun demoSubmit(rollcallId: String, label: String) {
+        demoAnsweredIds = demoAnsweredIds + rollcallId
+        demoNotice = "演练：已模拟提交$label，未向平台发送任何请求。"
+    }
+    // 演练下把已模拟提交的记录换成终态，正好检查「签完之后的卡片长什么样」。
+    val shownEvents = if (demoMode) {
+        demoEvents.map { if (it.id in demoAnsweredIds) it.copy(ownStatus = STATUS_SIGNED) else it }
+    } else {
+        events
+    }
+    // 与日程弹窗同一套：默认 80% 屏高、手柄跟手、>85% 吸附、<25% 平滑收起。
+    // Animatable 用 px（Float），这套 compose 没有 Dp 直接构造重载。
+    val density = LocalDensity.current
+    val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
+    val collapsedHeightPx = screenHeightPx * 0.8f
+    val sheetHeightPx = remember(screenHeightPx) { Animatable(collapsedHeightPx) }
+    val scope = rememberCoroutineScope()
+    var dragStartHeight by remember { mutableStateOf(collapsedHeightPx) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val settleSpring = spring<Float>(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium)
+
+    fun settleSheet() {
+        scope.launch {
+            val height = sheetHeightPx.value
+            when {
+                height < screenHeightPx * 0.25f -> {
+                    sheetHeightPx.animateTo(targetValue = 0f, animationSpec = tween(220))
+                    onDismiss()
+                }
+                height > screenHeightPx * 0.85f ->
+                    sheetHeightPx.animateTo(targetValue = screenHeightPx, animationSpec = settleSpring)
+                else ->
+                    sheetHeightPx.animateTo(targetValue = collapsedHeightPx, animationSpec = settleSpring)
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color.Transparent,
+        sheetState = sheetState,
+        // 只吃底部导航栏：顶部由内容里的 Spacer 精确顶到状态栏下方。
+        contentWindowInsets = { WindowInsets.navigationBars },
+        // Material 自带手柄画在 sheet 顶边、会露在弹窗外；自己画进白底内。
+        dragHandle = null,
+        // 默认 scrim 太淡，显式加一层灰色半透明罩住一级页。
+        scrimColor = Color.Black.copy(alpha = 0.4f),
+    ) {
+        Column(Modifier.height(with(density) { sheetHeightPx.value.coerceAtLeast(0f).toDp() })) {
+            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    // 白条：弹窗内、顶部。点击无波纹；按住拖动实时跟手，松手按 25%/85% 吸附。
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    scope.launch {
+                                        val target = if (sheetHeightPx.value > screenHeightPx * 0.95f) {
+                                            collapsedHeightPx
+                                        } else screenHeightPx
+                                        sheetHeightPx.animateTo(targetValue = target, animationSpec = settleSpring)
+                                    }
+                                },
+                            )
+                            .pointerInput(Unit) {
+                                var totalDrag = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        dragStartHeight = sheetHeightPx.value
+                                        totalDrag = 0f
+                                    },
+                                    onDragEnd = { settleSheet() },
+                                    onDragCancel = { settleSheet() },
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    totalDrag += dragAmount
+                                    val next = dragStartHeight - totalDrag
+                                    scope.launch {
+                                        sheetHeightPx.snapTo(
+                                            next.coerceIn(screenHeightPx * 0.10f, screenHeightPx),
+                                        )
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(width = 36.dp, height = 4.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                    RoundedCornerShape(2.dp),
+                                ),
+                        )
+                    }
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .imePadding()
+                            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                    // 顶部只有一行：上次更新时间 + 刷新。标题、卡片填充与边框全部去掉。
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PrivacyText(
+                            if (loading || historyLoading) "正在刷新"
+                            else "上次更新 ${if (updatedAtMillis > 0L) formatMonitorTime(updatedAtMillis) else "刚刚"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(onClick = onRefresh, enabled = !loading && !historyLoading) {
+                            PrivacyText(if (loading || historyLoading) "刷新中" else "刷新")
+                        }
+                    }
+                    if (loading || historyLoading || refreshError.isNotBlank()) {
+                        RefreshStateBanner(
+                            loading = loading || historyLoading,
+                            errorMessage = refreshError,
+                            hasData = events.isNotEmpty(),
+                            onRetry = onRefresh,
+                        )
+                    }
+                    if (demoMode) {
+                        PreviewCard(soft = true) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    PrivacyText("演练模式", fontWeight = FontWeight.Bold)
+                                    PrivacyText(
+                                        "下面是示例签到，所有提交动作只在本页生效。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { demoMode = false; demoAnsweredIds = emptySet(); demoNotice = "" },
+                                ) { PrivacyText("退出") }
+                            }
+                            if (demoNotice.isNotBlank()) {
+                                PrivacyText(
+                                    demoNotice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = themeSuccess(),
+                                )
+                            }
+                        }
+                    }
+                    if (shownEvents.isNotEmpty()) {
+                        PreviewSectionHeader("正在签到", "${shownEvents.size} 项")
+                        shownEvents.forEach { event ->
+                            val preferred = if (event.type == "雷达签到") {
+                                coordinateStore?.preferredFor(event.courseId, event.courseTitle)
+                            } else null
+                            ActiveRollcallPreviewCard(
+                                event = event,
+                                preferred = preferred,
+                                onManageCoordinates = { onManageCoordinates(event.courseId, event.courseTitle) },
+                                busy = !demoMode && manualAnsweringId == event.id,
+                                onAnswerNumber = { code ->
+                                    if (demoMode) demoSubmit(event.id, "数字签到") else onAnswerNumber(event.id, code)
+                                },
+                                onAnswerGps = {
+                                    if (demoMode) demoSubmit(event.id, "雷达签到（当前位置）") else onAnswerGps(event.id)
+                                },
+                                onAnswerStored = {
+                                    if (demoMode) demoSubmit(event.id, "雷达签到（保存地点）") else onAnswerStored(event.id)
+                                },
+                                onScan = { onScan(event.id) },
+                            )
+                        }
+                    } else if (!demoMode && !loading) {
+                        PreviewCard(soft = true) {
+                            PrivacyText("当前没有进行中的签到", fontWeight = FontWeight.Bold)
+                            PrivacyText(
+                                "雷达签到按当前位置或已保存地点提交，二维码签到走扫码入口。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(onClick = { demoMode = true }) { PrivacyText("用演练数据查看效果") }
+                        }
+                    }
+                    // 数字签到的签到人数、签到码说明与「签到记录」已下线：
+                    // 当前接口已抓不到数字签到的实时人数与签到码，留着只会显示过期/空数据。
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 历史签到页（与「前往签到」弹窗独立）：只列最近签到记录。
+ *
+ * 中期版本形态：顶部一张刷新卡（最近签到记录 + 上次更新 + 刷新），下方逐条「签到记录」卡。
+ * 支持二段式下拉刷新；记录卡 [CompactRollcallHistoryCard] 含本人状态、出勤人数、
+ * 数字签到码复制与雷达签到坐标管理入口。
+ */
+@Composable
+internal fun RollcallHistoryPage(
+    historyItems: List<RollcallHistoryItem>,
+    historyLoading: Boolean,
+    historyMoreLoading: Boolean = false,
+    historyError: String,
+    historyUpdatedAtMillis: Long,
+    loggedIn: Boolean = false,
+    coordinateStore: RadarCoordinateStore? = null,
+    onManageCoordinates: (String, String) -> Unit = { _, _ -> },
+    onRefresh: () -> Unit,
+    show: (String) -> Unit = {},
 ) {
     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    // 「不看已签 / 显示已签」：默认显示全部，点一下隐藏已签记录，再点恢复。
+    var hideSigned by rememberSaveable { mutableStateOf(false) }
+    val visibleItems = remember(historyItems, hideSigned) {
+        if (hideSigned) {
+            historyItems.filterNot { historyRollcallDisplayStatus(it.ownStatus) == STATUS_SIGNED }
+        } else historyItems
+    }
+    val pullState = rememberTwoStagePullRefresh(
+        refreshing = historyLoading,
+        canPull = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+        onRefresh = onRefresh,
+    )
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp),
+        modifier = Modifier.fillMaxSize().twoStagePull(pullState),
+        contentPadding = PaddingValues(bottom = PageBottomPadding),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
+        item { TwoStagePullIndicator(pullState) }
         item {
             PreviewCard {
                 Row(
@@ -86,78 +381,74 @@ internal fun RollcallStatusPage(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        PrivacyText("签到情况", fontWeight = FontWeight.Bold)
+                        PrivacyText("最近签到记录", fontWeight = FontWeight.Bold)
                         PrivacyText(
-                            if (loading || historyLoading) "正在刷新" else "上次更新 ${if (updatedAtMillis > 0L) formatMonitorTime(updatedAtMillis) else "刚刚"}",
+                            when {
+                                historyLoading -> "正在刷新"
+                                historyMoreLoading -> "正在加载其余记录"
+                                else -> "上次更新 ${if (historyUpdatedAtMillis > 0L) formatMonitorTime(historyUpdatedAtMillis) else "刚刚"}"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    OutlinedButton(onClick = onRefresh, enabled = !loading && !historyLoading) {
-                        PrivacyText(if (loading || historyLoading) "刷新中" else "刷新")
+                    if (historyItems.isNotEmpty()) {
+                        Surface(
+                            onClick = { hideSigned = !hideSigned },
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            PrivacyText(
+                                if (hideSigned) "显示已签" else "不看已签",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = themePrimary(),
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                    OutlinedButton(onClick = onRefresh, enabled = !historyLoading) {
+                        PrivacyText(if (historyLoading) "刷新中" else "刷新")
                     }
                 }
-                if (loading || historyLoading || refreshError.isNotBlank()) {
-                    RefreshStateBanner(loading = loading || historyLoading, errorMessage = refreshError, hasData = events.isNotEmpty(), onRetry = onRefresh)
+                if (historyLoading || historyError.isNotBlank()) {
+                    RefreshStateBanner(
+                        loading = historyLoading,
+                        errorMessage = historyError,
+                        hasData = historyItems.isNotEmpty(),
+                        onRetry = onRefresh,
+                    )
                 }
             }
-        }
-        // 只要按钮本身，不另起卡片：通栏、蓝底白字，与上方卡片同宽同圆角。
-        // 它不看策略/监控/自动签到开关，点下去就提交当前进行中的签到。
-        item {
-            Button(
-                onClick = onForceAnswer,
-                enabled = !forceAnswering,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ImmediateSignInBlue,
-                    contentColor = Color.White,
-                    disabledContainerColor = ImmediateSignInBlue.copy(alpha = 0.55f),
-                    disabledContentColor = Color.White.copy(alpha = 0.8f),
-                ),
-            ) {
-                PrivacyText(
-                    if (forceAnswering) "正在签到…" else "立即进行当前签到",
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-        if (events.isNotEmpty()) {
-            item { PreviewSectionHeader("正在签到", "${events.size} 项") }
-            // 同一签到也会出现在最近记录中，LazyColumn 的 key 必须跨区块唯一。
-            items(events, key = { "active:${it.id}" }) { event ->
-                val preferred = if (event.type == "雷达签到") {
-                    coordinateStore?.preferredFor(event.courseId, event.courseTitle)
-                } else null
-                ActiveRollcallPreviewCard(
-                    event = event,
-                    preferred = preferred,
-                    onManageCoordinates = { onManageCoordinates(event.courseId, event.courseTitle) },
-                )
-            }
-        }
-        // 不随记录日期变化，
-        // 放在「签到记录」旁反而让人以为列表只包含今天的记录。
-        item { PreviewSectionHeader("签到记录") }
-        if (historyLoading) {
-            item { PrivacyText("正在读取最近签到…", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp)) }
-        } else if (historyError.isNotBlank()) {
-            item { RefreshStateBanner(loading = false, errorMessage = historyError, hasData = historyItems.isNotEmpty(), onRetry = onRefresh) }
         }
         if (historyItems.isEmpty()) {
             item {
-                if (!loggedIn) EmptyState("请先登录", "登录后拉取最近签到记录。")
-                else EmptyState("暂无签到记录", "点击顶部刷新即可读取最近记录。")
+                if (!loggedIn) {
+                    EmptyState("请先登录", "登录后拉取历史签到记录。")
+                } else if (historyLoading || historyMoreLoading) {
+                    PrivacyText(
+                        "正在读取签到记录…",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                } else {
+                    EmptyState("暂无签到记录", "下拉或点击刷新即可读取签到记录。")
+                }
+            }
+        } else if (visibleItems.isEmpty()) {
+            item {
+                EmptyState("没有未签记录", "当前隐藏了已签记录，点上方「显示已签」查看全部。")
             }
         } else {
-            items(historyItems, key = { "history:${it.rollcallId}" }) { item ->
+            items(visibleItems, key = { "history:${it.rollcallId}" }) { item ->
                 CompactRollcallHistoryCard(
                     item = item,
                     preferred = if (item.type == "雷达签到") {
                         coordinateStore?.preferredFor(item.courseId, item.courseTitle)
                     } else null,
                     onManageCoordinates = { onManageCoordinates(item.courseId, item.courseTitle) },
+                    show = show,
                 )
             }
         }
@@ -169,8 +460,21 @@ private fun ActiveRollcallPreviewCard(
     event: RollcallEvent,
     preferred: RadarCoordinate?,
     onManageCoordinates: () -> Unit,
+    busy: Boolean,
+    onAnswerNumber: (String) -> Unit,
+    onAnswerGps: () -> Unit,
+    onAnswerStored: () -> Unit,
+    onScan: () -> Unit,
 ) {
-    PreviewCard {
+    val cardBrush = rollcallCardBrush()
+    Surface(
+        shape = AppCardShape,
+        color = Color.Transparent,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth().background(cardBrush, AppCardShape),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 PrivacyText(event.courseTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -186,26 +490,9 @@ private fun ActiveRollcallPreviewCard(
                 PreviewBadge("进行中", PreviewBadgeTone.AMBER)
             }
         }
-        if (event.type == "数字签到") {
-            val progress = event.progress
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                PrivacyText(
-                    if (progress != null && progress.total > 0) "${progress.present} / ${progress.total} 人已签到" else "签到人数暂未获取",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                PrivacyText(
-                    event.numberCode.takeIf { it.isNotBlank() }?.let { "签到码 $it" } ?: "签到码暂未获取",
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            if (progress != null && progress.total > 0) {
-                LinearProgressIndicator(
-                    progress = { (progress.present.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        } else {
+        // 数字签到的签到人数与签到码说明已下线：当前接口已抓不到这些数据，留着只会显示空值。
+        if (event.type == "雷达签到") {
+            // 只有雷达签到吃坐标；二维码签到显示「未配置课程坐标」会让人以为扫码也要先配地点。
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PreviewIconBox(R.drawable.ic_nav_location)
                 Column(Modifier.weight(1f)) {
@@ -215,6 +502,75 @@ private fun ActiveRollcallPreviewCard(
                 TextButton(onClick = onManageCoordinates) { PrivacyText("坐标管理 ›") }
             }
         }
+        // 手动签到：三种类型各对应平台的一个提交端点。
+        // 已提交（终态）就不再给按钮，避免对同一条记录写第二遍。
+        val submitted = event.ownStatus != null && isTerminalRollcallStatus(event.ownStatus)
+        if (!submitted) {
+            when (event.type) {
+                "数字签到" -> {
+                    var manualCode by rememberSaveable(event.id) { mutableStateOf("") }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = manualCode,
+                            onValueChange = { input -> manualCode = input.filter(Char::isDigit).take(8) },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            enabled = !busy,
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            placeholder = {
+                                PrivacyText(
+                                    "输入黑板上的签到码",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        )
+                        Button(
+                            onClick = { onAnswerNumber(manualCode) },
+                            enabled = !busy && manualCode.isNotBlank(),
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) { PrivacyText(if (busy) "提交中" else "提交") }
+                    }
+                }
+
+                "雷达签到" -> Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onAnswerGps,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                    ) { PrivacyText(if (busy) "提交中" else "用当前位置") }
+                    OutlinedButton(
+                        onClick = onAnswerStored,
+                        enabled = !busy && preferred != null,
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                    ) {
+                        PrivacyText(
+                            when {
+                                busy -> "提交中"
+                                preferred == null -> "未配置地点"
+                                else -> "用 ${preferred.name}"
+                            },
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                "二维码签到" -> Button(
+                    onClick = onScan,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp).heightIn(min = 40.dp),
+                ) { PrivacyText("扫码签到") }
+            }
+        }
+        }
     }
 }
 
@@ -223,9 +579,11 @@ private fun CompactRollcallHistoryCard(
     item: RollcallHistoryItem,
     preferred: RadarCoordinate?,
     onManageCoordinates: () -> Unit,
+    show: (String) -> Unit = {},
 ) {
+    val clipboard = LocalClipboardManager.current
     PreviewCard {
-        // 缺勤/缺席/未到用红色标记；✕（U+2715）与 O 字形大小不一致，
+        // 缺勤/缺席/未到用红色标记；2026-11-12 v11：✕（U+2715）与 O 字形大小不一致，
         // 改成大写字母 X 并统一字号，两个符号视觉等大。
         val absent = item.ownStatus.trim() in setOf("缺勤", "缺席", "未到", "未签")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -243,13 +601,48 @@ private fun CompactRollcallHistoryCard(
             }
             Column(Modifier.weight(1f)) {
                 PrivacyText(item.courseTitle, fontWeight = FontWeight.Bold)
-                val code = item.numberCode.takeIf { it.isNotBlank() }?.let { " · 签到码 $it" }.orEmpty()
-                PrivacyText("${item.timeDisplay} · ${item.type}$code", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val code = item.numberCode.takeIf { it.isNotBlank() }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PrivacyText(
+                        "${item.timeDisplay} · ${item.type}" + (code?.let { " · 签到码 $it" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (code != null) {
+                        Spacer(Modifier.width(6.dp))
+                        // 复制的是平台下发的真实码，不套隐私替换：粘回平台必须能用。
+                        PrivacyText(
+                            "复制",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = themePrimary(),
+                            modifier = Modifier.clickable {
+                                clipboard.setText(AnnotatedString(code))
+                                show("已复制签到码")
+                            },
+                        )
+                    }
+                }
             }
-            PreviewBadge(
-                historyRollcallDisplayStatus(item.ownStatus),
-                if (absent) PreviewBadgeTone.RED else PreviewBadgeTone.GREEN,
-            )
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PreviewBadge(
+                    historyRollcallDisplayStatus(item.ownStatus),
+                    if (absent) PreviewBadgeTone.RED else PreviewBadgeTone.GREEN,
+                )
+                // 参考上游更新：记录卡右侧顺带显示该场出勤人数（接口返回可靠进度时）。
+                item.progress?.takeIf { it.total > 0 }?.let { progress ->
+                    PrivacyText(
+                        "${progress.present} / ${progress.total} 人",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
         if (item.type == "雷达签到") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -305,12 +698,18 @@ fun ScorePage(
     }
     // rememberSaveable：转屏后保留滚动位置。
     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val pullState = rememberTwoStagePullRefresh(
+        refreshing = loading,
+        canPull = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+        onRefresh = onRefresh,
+    )
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp),
+        modifier = Modifier.fillMaxSize().twoStagePull(pullState),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = PageBottomPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        item { TwoStagePullIndicator(pullState) }
         item {
             PreviewCard {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -356,12 +755,12 @@ fun ScorePage(
                 }
                 RefreshStateBanner(loading = loading, errorMessage = refreshError, hasData = records.isNotEmpty(), onRetry = onRefresh)
                 if (onOpenRank != null) {
-                    // 全页只留这一个入口。原先空态还额外插一张 RankEntry 卡片，
+                    // v169：全页只留这一个入口。原先空态还额外插一张 RankEntry 卡片，
                     // 成绩加载出来后卡片消失，看起来像同一功能闪了两下还变了样。
                     TextButton(onClick = onOpenRank, modifier = Modifier.fillMaxWidth()) {
                         PrivacyText(
-                            if (records.isEmpty() && !loading && rankLabel.isNotBlank()) "绩点与专业排名证明 · $rankLabel ›"
-                            else "绩点与专业排名证明 ›",
+                            if (records.isEmpty() && !loading && rankLabel.isNotBlank()) "专业排名 · $rankLabel ›"
+                            else "专业排名 ›",
                         )
                     }
                 }
@@ -566,7 +965,7 @@ fun NotificationSettingsPage(
  * 做失效检测，**状态恢复路径不校验**——SaveableStateHolder 恢复出的旧值优先于 init，
  * 因此跨页面保留的本地副本会一直沿用旧值。策略页正是这种情况：首页改写了同一份
  * RollcallSettings 的自动签到开关，回到策略页仍是旧值，按「确认更改」就把刚开启的
- * 自动签到静默写回（引入 PageStateHost 后可达）。LaunchedEffect 在每次进入
+ * 自动签到静默写回（v1.6.1 引入 PageStateHost 后可达）。LaunchedEffect 在每次进入
  * 组合时必跑，故用它重同步；值未变时写入同值不触发重组。
  */
 @Composable
@@ -852,7 +1251,7 @@ fun StrategyPage(
         }
     }
     SectionCard("桌面小卡片") {
-        PrivacyText("在手机桌面添加「今日课程」小卡片，不用打开 App 也能看到当天课程、时间和地点。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        PrivacyText("在手机桌面添加「今日日程」小卡片，不用打开 App 也能看到当天的课程、作业截止与自定义日程。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         // 删除总开关，改由系统桌面直接添加。
         Button(
             onClick = onAddWidget,

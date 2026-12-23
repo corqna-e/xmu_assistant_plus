@@ -20,17 +20,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 
 /**
- * 隐私模式：
+ * 隐私模式（v92 重做）：
  *
  * 1. 屏幕顶部大标题（[BrandHeader] 的标题）在二三级页逐字换成随机字母，
  *字母个数等于原标题字数（「课表」→ 两个随机字母）；一级页不遮蔽，首页显示「首页」。
- *该行为可在规则弹窗里单独关闭（[PrivacyModeState.titleMasked]）；
+ *该行为可在规则弹窗里单独关闭（[PrivacyModeState.titleMasked]，v108）；
  * 2. 全 App 任意位置的敏感词按 [PRIVACY_SUBSTITUTIONS] 换词（签到 → 前导、成绩 → 乘积、
  *监控 → 查看、雷达 → 类沓、考试 → 测评、考场 → 地点、排名 → 座位、绩点 → 机电、课 → ？），
  *桌面小组件（RemoteViews）不在范围内；
  * 3. 被改动的文字**配色与字重全部沿用原样式**，不做任何颜色/字号改动；
- * 4. 成绩页 rank 换成等长星号（41 → `**`），点一下可临时看真值；该遮蔽可在规则弹窗里
- * 单独关闭（[PrivacyModeState.rankMasked]）。
+ * 4. 隐私模式下成绩页的 rank 与名次整块不显示，没有点开查看入口；该行为可在规则弹窗里
+ * 单独关闭（[PrivacyModeState.rankMasked]，v176 引入，v337 改为整块隐藏）。
  *
  * 实现方式：开关值走 [LocalPrivacyMode]，所有界面文本最终走 [PrivacyText]。
  * 开关落 [AssistantSettings.privacyMode]，内存副本在 [PrivacyModeState]。
@@ -58,7 +58,7 @@ internal val DEFAULT_PRIVACY_RULES: List<PrivacyRule> = listOf(
     PrivacyRule("绩点", "机电"),
     // 课程类字样一律遮蔽成问号（课表→？表、课件→？件）。桌面小组件走
     // RemoteViews，不经过 PrivacyText，因此在范围外。
-    // 默认关闭 —— 课程类字样出现的频率最高，默认不遮蔽，可在规则弹窗里逐条打开。
+    // 默认关闭 —— 课程类字样出现的频率最高，用户要求默认不遮蔽，可在规则弹窗里逐条打开。
     PrivacyRule("课", "？", enabled = false),
 )
 
@@ -82,15 +82,15 @@ internal object PrivacyModeState {
         private set
 
     /**
-     * 顶部大标题是否替换为随机字母。默认开；关掉后二三级页标题原样显示，
+     * 顶部大标题是否替换为随机字母（v108）。默认开；关掉后二三级页标题原样显示，
      * 与换词规则互不影响。读取即订阅，开关改动后顶部标题立即重绘。
      */
     var titleMasked by mutableStateOf(true)
         private set
 
     /**
-     * 成绩页 rank 是否换成等长星号。默认开；关掉后隐私模式下也显示真实名次。
-     * 与换词规则、标题替换互不影响，读取即订阅。
+     * 隐私模式下是否隐藏成绩页 rank 与名次整块（v176 引入，v337 改为整块隐藏）。默认开；
+     * 关掉后隐私模式下也显示真实名次。与换词规则、标题替换互不影响，读取即订阅。
      */
     var rankMasked by mutableStateOf(true)
         private set
@@ -119,7 +119,7 @@ internal object PrivacyModeState {
         rankMasked = value
     }
 
-    /** 恢复默认：词表、标题替换开关、排名星号开关与隐私总开关之外的选项一起回到出厂设置。 */
+    /** 恢复默认：词表、标题替换开关、排名隐藏开关与隐私总开关之外的选项一起回到出厂设置。 */
     fun resetRules() {
         rules = DEFAULT_PRIVACY_RULES
         titleMasked = true

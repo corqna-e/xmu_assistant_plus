@@ -30,7 +30,7 @@ import kotlinx.coroutines.sync.withPermit
  *不再使用裸 thread{}（防"页面已关还弹 Toast / 写已销毁状态"）。
  */
 /**结构化下载进度，供课件页常驻进度区展示（旧的文本进度仍并行维护）。
- *补最近一次失败原因，便于用户看清「下载失败」到底是什么问题。 */
+ *v12：补最近一次失败原因，便于用户看清「下载失败」到底是什么问题。 */
 internal data class CoursewareDownloadUiState(
     val total: Int = 0,
     val completed: Int = 0,
@@ -125,6 +125,10 @@ internal class CoursewareSectionState(
 
     /** 正在预取的课程数；>0 时徽标可显示“抓取中”。 */
     var prefetchRemaining by mutableStateOf(0)
+        private set
+
+    /** 是否正在整批强制刷新课件（刷新情况页的行尾键用，防重复点击并显示刷新中）。 */
+    var batchRefreshing by mutableStateOf(false)
         private set
 
     var downloadLoading by mutableStateOf(false)
@@ -264,6 +268,82 @@ internal class CoursewareSectionState(
         }
     }
 
+    /**
+     * 强制刷新全部课程的课件列表（「我的 → 刷新情况」里「课程与课件」行的刷新键）。
+     *
+     * 与 [prefetchAll] 的差别只有一点：不跳过已有缓存 —— 用户点刷新键就是要重取。
+     * 不能复用 [load]：它会 setSelectedCourseId，把课件页的选中课程挪到最后刷的那门。
+     * 并发仍限 4，与预取同口径，避免一次向教务打十几发请求。
+     */
+    fun refreshAll(courses: List<CourseSummary>) {
+        if (!requireLogin() || courses.isEmpty() || batchRefreshing) return
+        val cookie = cookieHeader()
+        val session = sessionEpoch.snapshot(sessionOwner, cookie)
+        batchRefreshing = true
+        scope.launch {
+            val gate = kotlinx.coroutines.sync.Semaphore(4)
+            var okCount = 0
+            var failCount = 0
+            try {
+                kotlinx.coroutines.coroutineScope {
+                    courses.forEach { course ->
+                        launch {
+                            gate.withPermit {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        CoursewareClient(activity, session.cookieHeader).fetchCourseware(course.id)
+                                    }
+                                }.onSuccess { list ->
+                                    if (!sessionEpoch.isCurrent(session)) return@onSuccess
+                                    val updatedCache = academicCache()
+                                        .withCourseware(course.id, list, System.currentTimeMillis())
+                                    val cacheRevision = setAcademicCache(updatedCache)
+                                    itemsByCourse = itemsByCourse + (course.id to list)
+                                    refreshErrors = refreshErrors - course.id
+                                    refreshCountMap()
+                                    CoursewareStorage.observeFetched(
+                                        activity,
+                                        course.id,
+                                        list.map { it.id }.toSet(),
+                                    )
+                                    // 大 JSON 序列化 + 加密 prefs 写入放 IO（同 load 的范式）。
+                                    val persistCache = updatedCache
+                                    withContext(Dispatchers.IO) {
+                                        val persistJson = academicCacheToJson(persistCache)
+                                        if (sessionEpoch.isCurrent(session)) {
+                                            AcademicCacheSnapshot.persistIfLatest(cacheRevision) {
+                                                if (sessionEpoch.isCurrent(session)) {
+                                                    setAcademicCacheJson(persistJson)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    okCount++
+                                }.onFailure { error ->
+                                    refreshErrors = refreshErrors + (
+                                        course.id to (error.message ?: "课件读取失败")
+                                        )
+                                    failCount++
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                batchRefreshing = false
+            }
+            if (sessionEpoch.isCurrent(session)) {
+                rebuildItems()
+                if (okCount > 0 || failCount > 0) {
+                    showSuccess(
+                        "已刷新 $okCount 门课程的课件" +
+                            if (failCount > 0) "，$failCount 门失败" else "",
+                    )
+                }
+            }
+        }
+    }
+
     /** 加载某课程的课件列表。缓存优先：命中且未过期直接返回；强制刷新（forceRefresh）跳过缓存。 */
     fun load(
         course: CourseSummary,
@@ -362,7 +442,7 @@ internal class CoursewareSectionState(
     }
 
     /** 下载勾选的课件：后台并行下载，进度/结果逐条写回 UI。
-     *改为非阻塞后台任务 —— 下载期间仍可继续勾选课程/课件，并可再次点下载
+     *v11：改为非阻塞后台任务 —— 下载期间仍可继续勾选课程/课件，并可再次点下载
      *追加一批（只挑没在下载中的项）；每批独立 requestGate key，互不阻塞。 */
     fun downloadSelected() {
         if (!requireLogin()) return

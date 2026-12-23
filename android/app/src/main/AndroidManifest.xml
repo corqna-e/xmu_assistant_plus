@@ -7,6 +7,12 @@
          本应用不在 Play 上架，specialUse 无需审核；API 29-34 仍走 dataSync（无超时）。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!--应用内更新：下载官方签名的更新包后交给系统安装器。安装动作仍由用户在系统弹窗确认，
+        本应用不会静默安装。未授权「安装未知应用」时跳系统授权页。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 扫码签到：只用相机取帧，不录像不存图。没有相机的设备照常安装。 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!--现场采点仅在用户主动点击时读取一次位置；保存前转换为平台使用的 GCJ-02。 -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />

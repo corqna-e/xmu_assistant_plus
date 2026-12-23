@@ -10,9 +10,13 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +33,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +44,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,25 +57,36 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+import kotlin.math.pow
 import java.time.LocalDate
 import java.util.Locale
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** 通知配置是否缺少必填项（用于顶部标签角标提示）。 */
 fun notificationSettingsMissing(settings: NotificationSettings): Boolean {
@@ -105,7 +122,7 @@ fun formatMonitorTime(millis: Long): String {
     )
 }
 
-/** 完整刷新时间戳（M月d日HH时mm分ss秒）：课表页底部「上次刷新」用。 */
+/** 完整刷新时间戳（M月d日HH时mm分ss秒）：课表页底部「上次刷新」用（2026-11-11 v8）。 */
 private val refreshTimeFormatter = java.time.format.DateTimeFormatter.ofPattern("M月d日HH时mm分ss秒")
 
 fun formatRefreshTimestamp(millis: Long): String {
@@ -214,7 +231,7 @@ fun XmuMobileTheme(themeMode: String = THEME_MODE_SYSTEM, content: @Composable (
                 )
             }
         }
-        // 全局形状放大一级，让 M3 的 Button/Card/TextField/Chip/Dialog
+        // v10 方案一：全局形状放大一级，让 M3 的 Button/Card/TextField/Chip/Dialog
         // 与显式卡片（AppCardShape 18dp）落在同一套大圆角语言上。
         MaterialTheme(
             colorScheme = colorScheme,
@@ -287,6 +304,50 @@ internal fun themeWarning(): Color =
 internal fun examAccent(): Color =
     if (LocalXmuDarkTheme.current) Color(0xFFE08282) else Color(0xFF8E1B1B)
 
+/**
+ * 考试条目的浅底：与作业、自定义日程同属「描边 + 浅底」这一类。
+ *
+ * 用不透明色而不是半透明叠色 —— 半透明会随所处容器的底色漂移，导致 App 内、周课表格子、
+ * 桌面组件三处看起来不是同一个颜色。
+ */
+@Composable
+internal fun examFill(): Color =
+    if (LocalXmuDarkTheme.current) Color(0xFF2A1616) else Color(0xFFFBEAEA)
+
+/**
+ * 作业截止条目的语义色（描边 / 浅底 / 文字）。
+ *
+ * 与考试、自定义日程一样不进课程六色色板，也不参与课程邻接着色 —— 它们是独立的语义 token，
+ * 只用于「描边 + 浅底」这一类条目，避免和实心的课程块混在一起。
+ */
+@Composable
+internal fun homeworkAccent(): Color =
+    if (LocalXmuDarkTheme.current) Color(0xFFD8A648) else Color(0xFF9A6B12)
+
+@Composable
+internal fun homeworkFill(): Color =
+    if (LocalXmuDarkTheme.current) Color(0xFF2A2213) else Color(0xFFFDF4E3)
+
+@Composable
+internal fun homeworkOnFill(): Color =
+    if (LocalXmuDarkTheme.current) Color(0xFFEFCB8A) else Color(0xFF7A5410)
+
+/** 自定义日程条目的语义色（描边 / 浅底 / 文字）；同属「描边 + 浅底」这一类。 */
+@Composable
+internal fun agendaAccent(): Color =
+    if (LocalXmuDarkTheme.current) Color(0xFF9E97C4) else Color(0xFF5F5880)
+
+@Composable
+internal fun agendaFill(): Color =
+    // 淡紫底降到原始浓度的 1/4（#F2F0F8 → #F8F7FB → #FBFAFD；深色 #201E2A → #191821 → #1B1A22）。
+    // 日程卡已改成课程卡同款几何、和白色课程卡并排，紫底只要留一点「这不是课程」的暗示就够；
+    // 再浓就会把旁边的课程卡压成灰的。
+    if (LocalXmuDarkTheme.current) Color(0xFF1B1A22) else Color(0xFFFBFAFD)
+
+@Composable
+internal fun agendaOnFill(): Color =
+    if (LocalXmuDarkTheme.current) Color(0xFFC7C2DE) else Color(0xFF4A4468)
+
 /** 成功文字色：深色模式下用更亮的绿，保证深底上的可读性。 */
 @Composable
 internal fun themeSuccess(): Color =
@@ -323,6 +384,64 @@ internal fun themeInfoCard(): Color =
 internal fun themeFailedCard(): Color =
     if (LocalXmuDarkTheme.current) Color(0xFF3A2323) else Color(0xFFFFF1EF)
 
+/**
+ * 顶栏固定高度（展开 60dp / 收起 40dp）。顶栏是覆盖层，内容区的顶部留白必须用同一个函数算，
+ * 否则动画途中两层会错位、出现缝隙或压字。
+ * 收起态由 32dp 抬到 40dp：20sp 标题外接框上下各留约 6dp，
+ * 配合 MainScreen 的 88dp 顶部渐隐长尾完整盖住文字区，不留硬轮廓。
+ */
+internal fun brandHeaderHeight(collapse: Float): Dp =
+    (60f - 20f * collapse.coerceIn(0f, 1f)).dp
+
+/** WCAG 2.1 相对亮度（先做 sRGB 线性化，不能直接用 8 位均值）。 */
+private fun wcagLuminance(color: Color): Float {
+    fun channel(v: Float): Float = if (v <= 0.03928f) v / 12.92f else ((v + 0.055f) / 1.055f).pow(2.4f)
+    return 0.2126f * channel(color.red) + 0.7152f * channel(color.green) + 0.0722f * channel(color.blue)
+}
+
+private fun wcagContrast(a: Color, b: Color): Float {
+    val la = wcagLuminance(a)
+    val lb = wcagLuminance(b)
+    return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
+}
+
+/**
+ * 收起态标题前景：只在一档档蓝色里选，绝不换成黑色。
+ * 按文字外接框内的局部合成明度取色，不按整图平均：用文字脚下 scrim 覆盖率与
+ * 极端内容（纯黑 / 纯白 / 高饱和蓝红 / 主题底）合成后取最差对比度，
+ * 品牌蓝大字过 3.2:1 就保持原蓝，否则换更深（浅色模式）或更亮（深色模式）的蓝。
+ */
+@Composable
+private fun collapsedHeaderTitleColor(textScrimAlpha: Float): Color {
+    val candidates = if (LocalXmuDarkTheme.current) {
+        listOf(Color(0xFF9CBEE8), Color(0xFFBBD6F5), Color(0xFFD6E8FF))
+    } else {
+        listOf(Color(0xFF3369B0), Color(0xFF23508C), Color(0xFF1E4D8A), Color(0xFF173A68))
+    }
+    val scrim = MaterialTheme.colorScheme.surface.copy(alpha = textScrimAlpha)
+    val localBackdrops = listOf(
+        Color.Black,
+        Color.White,
+        MaterialTheme.colorScheme.surface,
+        Color(0xFF0050FF),
+        Color(0xFFFF0055),
+    )
+    return candidates.firstOrNull { blue ->
+        localBackdrops.all { bg -> wcagContrast(blue, scrim.compositeOver(bg)) >= 3.2f }
+    } ?: candidates.last()
+}
+
+/** 收起态 1px 微阴影：沿字号方向压一层同明暗方向的淡晕，抵御细密纹理，不动整页配色。 */
+@Composable
+private fun collapsedHeaderTitleShadow(collapse: Float): Shadow {
+    val halo = if (LocalXmuDarkTheme.current) Color.Black else Color.White
+    return Shadow(
+        color = halo.copy(alpha = 0.22f * collapse.coerceIn(0f, 1f)),
+        offset = Offset(0f, 1f),
+        blurRadius = 1f,
+    )
+}
+
 @Composable
 fun BrandHeader(
     loggedIn: Boolean,
@@ -333,31 +452,67 @@ fun BrandHeader(
     onBack: () -> Unit = {},
     // 一级页（底栏四页）不做字母遮蔽，只有二三级页才换成随机字母。
     primaryPage: Boolean = false,
+    /** 顶栏两态动画进度：0=展开，1=收起。由调用方做阈值吸附后传入，二三级页恒 0。 */
+    collapse: Float = 0f,
+    /** 网络可达性：false 时一级页徽标改显示「未联网」。 */
+    networkReachable: Boolean = true,
+    /** 仅在账号二级页置 true：断网时也补一枚「未联网」徽标，其余二级页保持无徽标。 */
+    showNetworkBadgeOnSecondary: Boolean = false,
+    /** 本次进入二级页时是否来自四个一级页；为 false 时标题直接居中，不重放向右滑入。 */
+    slideInTitleOnEnter: Boolean = false,
 ) {
-    // 顶部栏与内容卡片用同一套「大圆角 + 柔和阴影 + 无硬描边」语言。
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        shape = AppCardShape,
-        shadowElevation = AppCardElevation,
-        tonalElevation = 0.dp,
-    ) {
+    val c = (if (primaryPage) collapse else 0f).coerceIn(0f, 1f)
+    // 二级页标题：仅从四个一级页进入时从左滑到居中（185ms）；一级页保持原样，
+    // 二级页之间跳转直接落在居中位，不再每次重放。
+    val titleCenter = remember { Animatable(0f) }
+    LaunchedEffect(page, titleOverride, primaryPage) {
+        when {
+            primaryPage -> titleCenter.snapTo(0f)
+            slideInTitleOnEnter -> {
+                titleCenter.snapTo(0f)
+                titleCenter.animateTo(1f, animationSpec = tween(185))
+            }
+            else -> titleCenter.snapTo(1f)
+        }
+    }
+    // 屏宽渐隐已移到 MainScreen 的 TopFadeScrim：非线性 5 段、88dp 长尾、
+    // 由滚动进度驱动，避免旧版 10dp 尾巴从 0.22 直落到 0 造成底部硬轮廓。
+    // 这里只保留展开态的圆角卡片随收缩淡出，不与渐隐板双层叠加。
+    // 投影始终为 0（半透明 + 投影在这台 GPU 上会栅格化成八边形）。
+    val plateAlpha = 0.91f * (1f - c)
+    Box(Modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier.padding(horizontal = 13.dp).fillMaxWidth().height(brandHeaderHeight(c)),
+            color = if (plateAlpha <= 0.001f) Color.Transparent else MaterialTheme.colorScheme.surface.copy(alpha = plateAlpha),
+            shape = AppCardShape,
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            // 收缩过半整条撤掉描边，避免最后几帧在状态栏下留细线。
+            border = if (c >= 0.5f) {
+                null
+            } else {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f * (1f - c)))
+            },
+        ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 13.dp, vertical = 10.dp),
+                .fillMaxSize()
+                // 收起态把左内边距和 logo 槽一起收掉，标题明显靠左。
+                .padding(horizontal = (13f - 9f * c).dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (showBack) {
                 Surface(onClick = onBack, color = themePrimarySoft(), shape = androidx.compose.foundation.shape.CircleShape) {
-                    Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size((40f - 40f * c).dp).alpha(1f - c), contentAlignment = Alignment.Center) {
                         PrivacyText("‹", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     }
                 }
             } else {
-                AppLogo(Modifier.size(34.dp), null)
+                Box(Modifier.size((40f - 40f * c).dp).alpha(1f - c)) {
+                    AppLogo(Modifier.fillMaxSize(), null)
+                }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width((12f - 8f * c).dp))
             // 一级页标题保持可读，只有下级页逐字换随机字母。
             // 首页标题独立于隐私模式：默认「首页」，点一下换成「厦大助手」，再点切回。
             // 离开首页再回来时回到「首页」（key 带上 page，切页即重置）。
@@ -371,7 +526,7 @@ fun BrandHeader(
                 else -> rawTitle
             }
             // 点击区域限定在标题文字本身，右侧留白不响应，避免误触。
-            Box(Modifier.weight(1f)) {
+            val titleContent: @Composable () -> Unit = {
                 PrivacyText(
                     // 标题走 pageTitle()，与底栏／更多页入口名保持一致
                     // （此前底栏已改「设置」，顶部却仍显示内部页面 id「策略」）。
@@ -381,25 +536,64 @@ fun BrandHeader(
                     } else {
                         Modifier
                     },
-                    color = themePrimary(),
-                    style = MaterialTheme.typography.titleLarge,
+                    // 字层加固顺序：字重 20sp/700 → 1px 微阴影 → 按文字外接框局部明度取前景；
+                    // 实色板只留给小字徽章，标题不铺实色。
+                    color = if (primaryPage) {
+                        collapsedHeaderTitleColor(lerp(0.82f, 0.60f, c))
+                    } else {
+                        themePrimary()
+                    },
+                    // 展开 26sp（比原先大半号），滚动到底收至 20sp；二三级页恒 0，保持原字号。
+                    fontSize = (26f - 6f * c).sp,
+                    style = if (primaryPage && c > 0.001f) {
+                        MaterialTheme.typography.titleLarge.copy(shadow = collapsedHeaderTitleShadow(c))
+                    } else {
+                        MaterialTheme.typography.titleLarge
+                    },
                     fontWeight = FontWeight.Bold,
                     // 一级页标题用于定位当前页，与底栏一致保留「课」字（否则「？表」认不出）。
                     skipRules = if (primaryPage) setOf("课") else emptySet(),
                 )
             }
-            Surface(
-                color = if (loggedIn) themeSoftGreen() else themeSoftRed(),
-                shape = RoundedCornerShape(999.dp),
-            ) {
-                PrivacyText(
-                    if (loggedIn) "已登录" else "未登录",
-                    color = if (loggedIn) themeSuccess() else themeWarning(),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                )
+            if (primaryPage) {
+                Box(Modifier.weight(1f)) { titleContent() }
+            } else {
+                // 二级页：起点是旧版标题所在的左沿，终点是整条顶栏的水平居中。
+                // 权重从 0:2 渐变到 1:1 负责位移；左侧 logo/返回槽占 52dp，
+                // 权重区居中会比整条顶栏居中偏右 26dp，再补一个左移量。
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    // weight 必须 > 0，起始态给一个极小值冒充 0（视觉上无差别）。
+                    Spacer(Modifier.weight(0.001f + titleCenter.value))
+                    Box(Modifier.offset(x = (-26f * titleCenter.value).dp)) { titleContent() }
+                    Spacer(Modifier.weight(1.999f - titleCenter.value))
+                }
             }
+            // 徽标口径：一级页恒显示（登录态或「未联网」）；二级页只有账号页在断网时补「未联网」，
+            // 其余二级页不显示，避免到处冒徽标。
+            val offlineBadge = !networkReachable
+            if (primaryPage || (showNetworkBadgeOnSecondary && offlineBadge)) {
+                val showOffline = offlineBadge
+                Surface(
+                    // 小字徽章是「局部实色板」这一最后手段：不透明底 + 收窄内边距，
+                    // 不再整体缩放文字（原 0.82 缩放会把 12sp 小字压到约 10sp）。
+                    color = if (showOffline) themeSoftRed()
+                    else if (loggedIn) themeSoftGreen() else themeSoftRed(),
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    PrivacyText(
+                        if (showOffline) "未联网" else if (loggedIn) "已登录" else "未登录",
+                        color = if (showOffline) themeWarning()
+                        else if (loggedIn) themeSuccess() else themeWarning(),
+                        modifier = Modifier.padding(
+                            horizontal = (12f - 2f * c).dp,
+                            vertical = (6f - 2f * c).dp,
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
         }
     }
 }
@@ -446,7 +640,7 @@ fun StatusStack(
 ) {
     SectionCard("守护状态") {
         StatusRow("账号", account)
-        StatusRow("监控", monitor)
+        StatusRow("签到提醒", monitor)
         StatusRow("最近检查", monitorLastCheck)
         if (monitorFailureCount > 0) {
             StatusRow("连续失败", "${monitorFailureCount} 次")
@@ -460,7 +654,12 @@ fun StatusStack(
 }
 
 @Composable
-fun StatusRow(label: String, value: String) {
+fun StatusRow(
+    label: String,
+    value: String,
+    /** 行尾附加动作（v213 起用于首页「当前签到」的手动刷新，其他调用点不传）。 */
+    trailing: (@Composable () -> Unit)? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -472,6 +671,10 @@ fun StatusRow(label: String, value: String) {
         Spacer(Modifier.width(12.dp))
         PrivacyText(value, modifier = Modifier.weight(0.65f), fontWeight = FontWeight.Bold,
             textAlign = androidx.compose.ui.text.style.TextAlign.End, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (trailing != null) {
+            Spacer(Modifier.width(6.dp))
+            trailing()
+        }
     }
 }
 
@@ -532,12 +735,26 @@ fun RefreshStateBanner(
 }
 
 /**
- * 底部纵向账本。
- * 底栏 81dp（1dp 分隔线 + 80dp NavigationBar）+ 6dp 间隙 = 87dp → 提示条底距；
- * 提示条实测高约 48dp，再加 11dp 间隙 → 悬浮控件（下载键/缩放条）底距 146dp。
+ *v22 底部纵向账本。
+ * 底栏现在浮在内容上，高度 86dp（6dp 上留白 + 60dp 椭圆底板 + 20dp 下留白）+ 6dp 间隙 = 92dp → 提示条底距；
+ * 提示条实测高约 48dp，再加 11dp 间隙 → 悬浮控件（下载键/缩放条）底距 151dp。
  */
-internal val ToastBottomInset = 87.dp
-internal val FloatingControlBottomInset = 146.dp
+internal val ToastBottomInset = 92.dp
+internal val FloatingControlBottomInset = 151.dp
+
+/**
+ * 浮在内容之上的底栏高度：6dp 上留白 + 60dp 椭圆底板 + 20dp 下留白。
+ *
+ * 走共享滚动容器的页面由容器统一补留白；整块铺满的页面（WebView、相机）必须自己让出这段，
+ * 否则网页最后一行会被底栏压住。
+ */
+internal val NavBarHeight = 86.dp
+
+/** 所有页滚动内容在底栏之外统一多留的底部空白。 */
+internal val PageBottomBlank = 7.dp
+
+/** 滚动页面统一底部留白：底栏高度 + 额外空白（最后一项不被底栏压住）。 */
+internal val PageBottomPadding = NavBarHeight + PageBottomBlank
 
 @Composable
 fun ToggleRow(label: String, checked: Boolean, onChanged: (Boolean) -> Unit) {
@@ -555,7 +772,12 @@ fun ToggleRow(label: String, checked: Boolean, onChanged: (Boolean) -> Unit) {
 }
 
 @Composable
-fun SectionCard(title: String, showTitle: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+fun SectionCard(
+    title: String,
+    showTitle: Boolean = true,
+    topPadding: Dp = 16.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val surface = MaterialTheme.colorScheme.surface
     // 去硬描边，改大圆角 + 柔和阴影（与 PreviewCard 同一套语言）。
     Card(
@@ -564,7 +786,7 @@ fun SectionCard(title: String, showTitle: Boolean = true, content: @Composable C
         elevation = CardDefaults.cardElevation(defaultElevation = AppCardElevation),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = topPadding, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (showTitle) PrivacyText(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             content()
         }
@@ -683,25 +905,15 @@ fun ScoreSummaryPanel(summary: XmuScoreSummary, overallRank: Int? = null) {
     }
 }
 
-/** 排名星号点开后自动收回的时间：够看清一眼，又不会长时间离开遮蔽状态。 */
-private const val RANK_REVEAL_MILLIS = 5_000L
-
 /**
  * 概览第五行：通栏卡的左「已修总学分」、右「rank」。
  *
- * rank 只在「隐私模式开启 + 规则弹窗里排名星号开关开启」时换成等长星号；
- * 这种遮蔽下点一下数字可临时看真值，5 秒后自动收回，再点一次可提前收回。
+ * 隐私模式开启且「不显示排名数字」开关打开时，右侧 rank 与名次整块不渲染，
+ * 也不提供点击展开/临时查看入口；开关关闭时照常显示真实名次。
  */
 @Composable
 private fun ScoreCreditRankMetric(credits: String, position: Int?) {
-    val masked = LocalPrivacyMode.current && PrivacyModeState.rankMasked
-    var revealed by remember(masked, position) { mutableStateOf(false) }
-    LaunchedEffect(revealed) {
-        if (revealed) {
-            delay(RANK_REVEAL_MILLIS)
-            revealed = false
-        }
-    }
+    val hideRank = LocalPrivacyMode.current && PrivacyModeState.rankMasked
     // rank 标签与数字都比正文指标大一倍（放大 100%）；右侧内边距仍是 14dp。
     val rankLabelSize = MaterialTheme.typography.labelMedium.fontSize * 2
     val rankLabelStyle = MaterialTheme.typography.labelMedium.copy(
@@ -730,39 +942,31 @@ private fun ScoreCreditRankMetric(credits: String, position: Int?) {
                 )
                 PrivacyText(credits, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
             }
-            Spacer(Modifier.weight(1f))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrivacyText(
-                    "rank",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = rankLabelStyle,
-                )
-                PrivacyText(
-                    rankValueText(position, mask = masked && !revealed),
-                    style = rankValueStyle,
-                    fontWeight = FontWeight.Bold,
-                    // 名次用主题深蓝，与左侧学分（正文色）区分开；深色模式自动转浅蓝保可读。
-                    color = themePrimaryDeep(),
-                    maxLines = 1,
-                    modifier = Modifier
-                        .then(if (masked) Modifier.clickable { revealed = !revealed } else Modifier)
-                        .testTag("score-overall-rank"),
-                )
+            if (!hideRank) {
+                Spacer(Modifier.weight(1f))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrivacyText(
+                        "rank",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = rankLabelStyle,
+                    )
+                    PrivacyText(
+                        rankValueText(position),
+                        style = rankValueStyle,
+                        fontWeight = FontWeight.Bold,
+                        // 名次用主题深蓝，与左侧学分（正文色）区分开；深色模式自动转浅蓝保可读。
+                        color = themePrimaryDeep(),
+                        maxLines = 1,
+                        modifier = Modifier.testTag("score-overall-rank"),
+                    )
+                }
             }
         }
     }
 }
 
-/**
- * 排名的显示值。[mask] 为真时只把数字换成**等长**的星号：25 → `**`，147 → `***`。
- * 位数本身也是信息，所以既不能固定长度，也不能整块隐藏。
- */
-@Composable
-private fun rankValueText(position: Int?, mask: Boolean): String {
-    if (position == null) return "—"
-    val digits = position.toString()
-    return if (mask) "*".repeat(digits.length) else digits
-}
+/** 名次显示值；没有数据时保留占位符。隐私模式下的整块隐藏在调用方处理。 */
+private fun rankValueText(position: Int?): String = position?.toString() ?: "—"
 
 /**
  * 四项统计的两行布局，只用于概览面板（模拟面板每格是「当前 → 计入后」，不走这里）。
@@ -883,16 +1087,32 @@ fun TermHeader(term: String, count: Int, expanded: Boolean = true, onToggle: (()
             .then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier)
             .padding(top = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         PrivacyText(term, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         PrivacyText("${count} 门", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-        // 折叠指示符：与课件页 ▸/▾ 一致；onToggle 为 null（不可折叠）时不显示
+        // 展开/收起箭头：矢量折角 + 旋转动画 + 淡底圆片，替代随字体忽大忽小的 ▾/▸ 字符。
+        // onToggle 为 null（不可折叠）时不显示。
         if (onToggle != null) {
-            PrivacyText(
-                if (expanded) "▾" else "▸",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelMedium,
+            val rotation by animateFloatAsState(
+                targetValue = if (expanded) 0f else -90f,
+                animationSpec = tween(durationMillis = 180),
+                label = "termArrowRotation",
             )
+            Surface(
+                color = themePrimarySoft(),
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier.size(26.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_chevron_down),
+                        contentDescription = if (expanded) "收起学期" else "展开学期",
+                        tint = themePrimary(),
+                        modifier = Modifier.size(17.dp).rotate(rotation),
+                    )
+                }
+            }
         }
     }
 }
@@ -926,7 +1146,7 @@ fun ScoreRecordCard(record: XmuScoreRecord) {
 private val ExcellentGradeTexts = setOf("A+", "A", "A-", "优", "优秀")
 
 /** 百分制 ≥90 或等级制拿到 A/优，都用成功色高亮；其余（含 P/NP）用主题色。
- * 等级制补绩点后 countsForStatistics 会变 true，不能再拿它当
+ *2026-11-11 v8：等级制补绩点后 countsForStatistics 会变 true，不能再拿它当
  *「是否等级制」的判据，否则 A 会失去绿色高亮。 */
 fun scoreIsExcellent(record: XmuScoreRecord): Boolean =
     (record.score ?: 0.0) >= 90.0 || scoreResultText(record) in ExcellentGradeTexts
@@ -1368,11 +1588,13 @@ internal fun refreshScheduleWidgetsFromCache(context: Context) {
 /**
  * 配色方案版本：色板或分配规则一变就 +1，启动时据此重建组件快照。
  *
- * 1 = 按课表邻接着色；2 = 再把「同一天按节次排下来前后相邻」也算相邻
+ * 1 = v133 按课表邻接着色；2 = v135 把「同一天按节次排下来前后相邻」也算相邻
  * （3-4 节与 7-8 节中间空一段的情况，此前会被判成不相邻而允许同色）。
+ * 3 = v279 考试块改用不透明浅底 + 暗红描边（与 App 内「描边 + 浅底」统一）。
+ * 4 = v285 考试块回滚成 alpha 叠色、无描边（组件里细描边发脏，用户要求恢复原观感）。
  * 色号算法改了但不重建快照的话，桌面会一直用旧色号，和 App 对不上。
  */
-internal const val SCHEDULE_COLOR_SCHEME_VERSION = 2
+internal const val SCHEDULE_COLOR_SCHEME_VERSION = 4
 
 private const val COLOR_SCHEME_PREFS = "schedule_widget_color"
 private const val COLOR_SCHEME_KEY = "applied_version"
@@ -1387,7 +1609,7 @@ internal fun markScheduleWidgetColorSchemeApplied(context: Context) {
 /**
  * 桌面快照是否还是「不含课程色号」的旧格式，或由旧的配色规则生成。
  *
- * 色号随快照下发（`colorIndex`）；更早生成的快照没有这个字段，组件只能回退
+ * 色号自 v133 起随快照下发（`colorIndex`）。升级前生成的快照没有这个字段，组件只能回退
  * 课名散列，于是「App 里相邻课已经分开、桌面还在撞色」。启动时据此判断要不要重建一次。
  */
 internal fun scheduleWidgetSnapshotsNeedColorRefresh(context: Context): Boolean {
@@ -1399,4 +1621,60 @@ internal fun scheduleWidgetSnapshotsNeedColorRefresh(context: Context): Boolean 
     if (today?.courses?.any(::missing) == true) return true
     val week = runCatching { ScheduleWeekWidgetData.load(context) }.getOrNull()
     return week?.days?.any { day -> day.any(::missing) } == true
+}
+
+/**
+ * 全应用统一弹窗：底色恒为 surface（浅色即纯白），无 tonal 叠色，圆角与卡片一致。
+ *
+ * M3 的 [androidx.compose.material3.AlertDialog] 默认底色是 surfaceContainerHigh，
+ * 本项目主题下带紫调；弹窗里的条目又是 surface 白底，于是呈现「紫底白块」。
+ * 所有弹窗一律走这里，新增弹窗不要再直接用 AlertDialog。
+ *
+ * 按钮布局：M3 把 [dismissButton]、[confirmButton] 两个槽都挤在右下角。
+ * 这里合并成一个整宽 [Row]（SpaceBetween），dismiss 贴左内边距、confirm 贴右内边距。
+ * 只传一个键时，[Row] 用 [Spacer] 占住另一侧，单键仍贴对应的边，不会被拉到中间。
+ */
+@Composable
+internal fun AppDialog(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** 左键：次要操作（取消、继续等待、恢复默认等）。 */
+    dismissButton: (@Composable () -> Unit)? = null,
+    /** 右键：主操作（确认、保存、提交等）。 */
+    confirmButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        // 两个按钮槽都交给自定义 Row，避免 M3 再往右下角塞一份。
+        confirmButton = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (dismissButton != null && confirmButton != null) {
+                    // 双键：取消类贴左、主操作贴右。
+                    dismissButton()
+                    confirmButton()
+                } else if (confirmButton != null) {
+                    // 只有右键：保留原来的右侧位置，不因为少了左键就跑到左边。
+                    Spacer(Modifier)
+                    confirmButton()
+                } else if (dismissButton != null) {
+                    // 只有左键：同样贴右，与单键原位一致。
+                    Spacer(Modifier)
+                    dismissButton()
+                }
+            }
+        },
+        dismissButton = null,
+        title = title,
+        text = text,
+        shape = AppCardShape,
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+    )
 }

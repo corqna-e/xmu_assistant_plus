@@ -1,6 +1,27 @@
 package com.xmu.assistant
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,17 +69,30 @@ import androidx.compose.ui.unit.dp
  */
 enum class Page(val id: String) {
     HOME("首页"),
+    HOMEWORK("作业"),
+    CAMPUS_MAP("校园地图"),
+    WEBSITES("网站"),
     SCHEDULE("课表"),
     ROLLCALL("签到情况"),
+    // 「历史签到」与「前往签到（Page.ROLLCALL 弹窗）」分开：本页只列最近签到记录。
+    ROLLCALL_HISTORY("历史签到"),
+    QR_SCAN("扫码签到"),
     MORE("更多"),
+    ACCOUNT("账号"),
     COURSEWARE("课程课件"),
     EXAMS("考试安排"),
     SCORES("成绩"),
-    EVALUATION("教评助手"),
     NOTIFICATION("通知"),
     SETTINGS("策略"),
+    REFRESH_STATUS("刷新情况"),
+    // 「关于」独立成页（v282）：存储位置 / 清除数据 / 版本 / 自动更新 / 环境检查 / 帮助卡都在这。
+    ABOUT("关于"),
     COURSE_LOCATION("课程坐标"),
-    TUTORIAL("教程"),
+    // 使用指南四个板块的下级页：从教程首页的四张卡片进入，返回固定回教程。
+    TUTORIAL_CHECK("教程-环境检查"),
+    TUTORIAL_STEPS("教程-使用准备"),
+    TUTORIAL_FEATURES("教程-功能说明"),
+    TUTORIAL_FAQ("教程-常见问题"),
     RANKING("专业排名"),
     AUTO_ANSWER("自动签到策略"),
     EXAM_REMINDER_TIME("考试提醒时间"),
@@ -84,24 +118,20 @@ internal data class AppDestination(
 
 internal val primaryDestinations = listOf(
     AppDestination(Page.HOME, "首页", R.drawable.ic_nav_home),
+    AppDestination(Page.HOMEWORK, "作业", R.drawable.ic_document_draft),
     AppDestination(Page.SCHEDULE, "课表", R.drawable.ic_nav_calendar),
-    AppDestination(Page.ROLLCALL, "签到", R.drawable.ic_nav_check),
-    AppDestination(Page.MORE, "更多", R.drawable.ic_nav_grid),
+    AppDestination(Page.MORE, "我的", R.drawable.ic_nav_settings),
 )
 
 internal val moreDestinations = listOf(
     AppDestination(Page.COURSEWARE, "课程课件", R.drawable.ic_nav_folder, "批量下载课件"),
     AppDestination(Page.EXAMS, "考试安排", R.drawable.ic_nav_calendar, "考试时间与考场"),
     AppDestination(Page.SCORES, "成绩", R.drawable.ic_nav_scores, "查询成绩与绩点 · 模拟成绩 · 排名证明"),
-    // 教评助手功能尚未添加，入口暂时保留但标记「开发中」且不跳转；下级界面代码保留。
-    AppDestination(Page.EVALUATION, "教评助手", R.drawable.ic_nav_help, "教学评价入口与使用说明", statusLabel = "开发中"),
-    AppDestination(Page.NOTIFICATION, "外观与通知", R.drawable.ic_nav_bell, "主题外观 · 通知渠道配置 · 桌面小组件"),
+    AppDestination(Page.NOTIFICATION, "通知", R.drawable.ic_nav_bell, "通知渠道 · 微信推送 · 邮箱"),
     AppDestination(Page.SETTINGS, "设置", R.drawable.ic_nav_settings, "签到策略 · 考试提醒 · 周次设置"),
     // 课程坐标是「设置」下的三级界面，不在更多页的分组中展示。
     AppDestination(Page.COURSE_LOCATION, "课程坐标", R.drawable.ic_nav_location, "维护雷达签到的课程地点"),
-    // 教程入口移到「更多」页最底部；首页保留同一页的快捷跳转。
-    // 入口名「使用准备与教程」改为业内通用的「使用指南」，与页面四个板块对应。
-    AppDestination(Page.TUTORIAL, "使用指南", R.drawable.ic_nav_help, "环境检查 · 使用准备 · 常见问题"),
+    // 使用指南入口已移到「我的」页（刷新情况与关于之间）的底部弹窗，更多页不再重复放一份。
 )
 
 /**
@@ -111,18 +141,39 @@ internal val moreDestinations = listOf(
  * 显示名单独放这里，避免改 id 造成入口静默失效。
  */
 private val nestedPageTitles = mapOf(
+    Page.WEBSITES to "常用网站",
     Page.RANKING to "专业排名",
+    Page.ACCOUNT to "账号",
+    Page.REFRESH_STATUS to "刷新情况",
+    Page.ABOUT to "关于",
+    // 使用指南的四个下级页：页头用板块名，与教程首页卡片一致。
+    Page.TUTORIAL_CHECK to "权限检查",
+    Page.TUTORIAL_STEPS to "使用准备",
+    Page.TUTORIAL_FEATURES to "功能说明",
+    Page.TUTORIAL_FAQ to "常见问题",
+    // 页头写「签到」：这一页现在是签到总页（正在签到 + 三种手动提交 + 记录），
+    // 不只是看情况。Page.id 仍是深链契约「签到情况」，不能跟着改。
+    Page.ROLLCALL to "签到",
+    Page.ROLLCALL_HISTORY to "历史签到",
 )
 
 /** 页面大标题：更多页里的入口名与 BrandHeader 保持一致。未登记的页面回退到 id。 */
 internal fun pageTitle(page: Page): String =
-    nestedPageTitles[page] ?: moreDestinations.firstOrNull { it.page == page }?.label ?: page.id
+    // 一级页标题必须与底栏一致：「我的」的 Page.id 仍是深链原值「更多」，
+    // 直接回退到 id 会让页头写成「更多」。所以先查底栏 label。
+    primaryDestinations.firstOrNull { it.page == page }?.label
+        ?: nestedPageTitles[page]
+        ?: moreDestinations.firstOrNull { it.page == page }?.label
+        ?: page.id
 
 internal fun primaryPage(page: Page): Page =
     when {
-        page == Page.RANKING -> Page.MORE
-        primaryDestinations.any { it.page == page } -> page
-        else -> Page.MORE
+        // 签到页从首页「前往签到 / 扫码签到 / 历史签到」进入，底栏仍停在首页。
+        page == Page.ROLLCALL || page == Page.ROLLCALL_HISTORY || page == Page.QR_SCAN -> Page.HOME
+        // 其余页面：属于底栏四项的原样返回；不属于的（网站 / 课程课件 / 考试 / 成绩 / 通知 /
+        // 设置 / 账号 / 关于 / 使用指南…）也返回自身 —— 底栏找不到对应项，保持无选中态。
+        // 这里不能兜底成 MORE：那会让所有二级页都把「我的」点亮（v282 修）。
+        else -> page
     }
 
 internal fun parentPage(page: Page): Page =
@@ -135,6 +186,16 @@ internal fun parentPage(page: Page): Page =
         // 首页「自动签到」卡片也能直接进课程坐标，真实返回目标改由 nestedReturnPage 记录，
         // 这里只作为默认值（未见过来源时的兜底）。
         Page.COURSE_LOCATION -> Page.SETTINGS
+        // 账号从「我的」进入，返回固定回「我的」。
+        Page.ACCOUNT -> Page.MORE
+        // 原「使用指南」首页已删：四个板块页各回真实来源。
+        // 权限检查的返回由 tutorialCheckReturnPage 覆盖（关于进入/登录引导都回关于），这里是兜底。
+        Page.TUTORIAL_CHECK, Page.TUTORIAL_FAQ -> Page.ABOUT
+        Page.TUTORIAL_STEPS, Page.TUTORIAL_FEATURES -> Page.MORE
+        // 刷新情况从「我的 → 数据」进入，返回固定回「我的」。
+        Page.REFRESH_STATUS -> Page.MORE
+        // 「关于」从「我的」进入，返回固定回「我的」。
+        Page.ABOUT -> Page.MORE
         // 「自动签到策略」是设置页的下一级界面，默认返回设置。
         // 首页卡片也能直接进自动签到策略，同上由 nestedReturnPage 覆盖。
         Page.AUTO_ANSWER, Page.EXAM_REMINDER_TIME, Page.CURRENT_WEEK -> Page.SETTINGS
@@ -157,7 +218,7 @@ internal fun isBackTargetPage(page: Page): Boolean = page in toolPages || page i
 
 
 /** 工具页（更多页入口们）：返回目标由「进入时的来源页」决定（首页进→回首页，更多进→回更多）。
- *课程坐标排除在外，它作为设置页的三级界面，返回固定回「设置」。 */
+ *v14：课程坐标排除在外，它作为设置页的三级界面，返回固定回「设置」。 */
 internal val toolPages = moreDestinations.map { it.page }.toSet() - setOf(Page.COURSE_LOCATION)
 
 /** Keep each page's small UI state while its composition is absent; discard it on account changes. */
@@ -171,132 +232,203 @@ internal fun PageStateHost(page: Page, owner: String, content: @Composable () ->
 
 @Composable
 internal fun AppBackNavigation(page: Page, backTarget: Page, onSelected: (Page) -> Unit) {
-    BackHandler(enabled = page != Page.HOME) { onSelected(backTarget) }
+    // 返回目标自指时不交给 onSelected —— 那会写成「page = 自己」的无效重组，
+    // 系统返回键被消费掉却哪也去不了，表现为「卡在使用指南退不出去」。
+    // 兜底回一级页：工具页回「我的」，其余回首页。
+    BackHandler(enabled = page != Page.HOME) {
+        val target = if (backTarget == page) {
+            if (page in toolPages || page in nestedSettingPages) Page.MORE else Page.HOME
+        } else backTarget
+        onSelected(target)
+    }
 }
+
+/** 底栏按压高亮的蓝灰：比主色冷、比中性灰有颜色，与选中蓝区分开。 */
+private val NAV_PRESS_COLOR = Color(0xFF6B87A6)
+
+/**
+ * 椭圆底板 / 左侧圆钮的白色不透明度（v307 由 91% 上调到 98%）。
+ * 底板压在屏宽渐变板之上，两层叠加后按钮区近乎实白；
+ * 内容从按钮之间与渐变板上方透过，不会把正文直接当按钮背景。
+ */
+private const val NAV_PLATE_ALPHA = 0.98f
+
+/** 底栏细描边：80% 透明的浅雾蓝，替代过深的主题深蓝实色。 */
+private val NAV_HAIRLINE = Color(0xFF9CBEE8).copy(alpha = 0.2f)
 
 @Composable
 internal fun AppNavigationBar(
     selected: Page,
+    /**
+     * 底栏高亮的分区。二级页没有自己的底栏位，按「从哪进来就高亮哪个」取进入时的一级页；
+     * 一级页本身由调用方直接传 page，默认值与 [selected] 相同即可。
+     */
+    highlight: Page = selected,
     notificationSettings: NotificationSettings,
     downloadingCount: Int,
     onSelected: (Page) -> Unit,
-    moreTapTarget: Page? = null,
-    /**当页（一级页）再次点击底栏键时的动作；仅首页/课表/签到三键有行为。 */
-    onReselect: (Page) -> Unit = {},
+    /** 未提交且未逾期的作业数：>0 时在「作业」上显示数字角标，0 不显示。 */
+    homeworkDueCount: Int = 0,
+    /** 左侧圆形钮 → -1 屏（网站）。为空则不显示该钮。 */
+    onOpenWebSites: (() -> Unit)? = null,
 ) {
-    // 底栏改为「贴边 + 顶部一条极浅细分隔线」。
-    // 去掉四边硬描边与选中胶囊色块：上方内容区已经是白卡片，再叠胶囊会分不清层级。
-    // 横向不再有父容器的 13dp 内边距／760dp 宽度上限（见 MainScreen），直接铺满屏幕。
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant),
-            )
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-                windowInsets = WindowInsets(0, 0, 0, 0),
-            ) {
-                primaryDestinations.forEach { destination ->
-                    val isSelected = primaryPage(selected) == destination.page
-                    // 工具页（二级界面）里底栏「更多」键进入返回态 —— 图标换成返回弯箭头，
-                    // 文字同步改为「返回」，底部下划线改用半透明主色。
-                    // 判断提到循环开头，图标 / 文字 / 下划线共用同一份结果，避免三处各算一遍走岔。
-                    // 判断集合从「工具页」扩到「设置下的下一级界面」—— 首页卡片直接进
-                    // 自动签到策略 / 课程坐标时，底栏「更多」键同样应显示返回态。
-                    val isBackMode = destination.page == Page.MORE &&
-                        moreTapTarget != null && isBackTargetPage(selected) && selected != Page.MORE
-                    NavigationBarItem(
-                        modifier = Modifier.semantics {
-                            if (destination.page == Page.MORE) {
-                                stateDescription = when {
-                                    // 返回态优先：此刻这键的动作是返回，不是查看更多入口。
-                                    isBackMode -> "返回上一页"
-                                    downloadingCount > 0 -> "$downloadingCount 个文件下载中"
-                                    notificationSettingsMissing(notificationSettings) -> "有通知渠道待配置"
-                                    else -> "校园工具与设置"
-                                }
-                            }
-                        },
-                        selected = isSelected,
-                        onClick = {
-                            if (selected != destination.page) {
-                                // 在工具页（二级界面）里时，底部「更多」键变成返回弯箭头：
-                                // 点它回到进入时的来源页（首页进→首页，更多进→更多）。
-                                if (destination.page == Page.MORE && moreTapTarget != null &&
-                                    isBackTargetPage(selected) && selected != Page.MORE
-                                ) {
-                                    onSelected(moreTapTarget)
-                                } else {
-                                    onSelected(destination.page)
-                                }
-                            } else if (destination.page != Page.MORE) {
-                                // 已在当页（一级页）再次点击 —— 首页滚到底、
-                                // 课表切周课表/日程、签到刷新；动作由 MainScreen 分发。
-                                onReselect(destination.page)
-                            }
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = Color.Transparent,
-                            // 选中态颜色加深，与未选中灰拉开差距。
-                            selectedIconColor = themePrimaryDeep(),
-                            selectedTextColor = themePrimaryDeep(),
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ),
-                        icon = {
-                            BadgedBox(badge = {
-                                if (destination.page == Page.MORE) {
-                                    when {
-                                        downloadingCount > 0 -> Badge { PrivacyText(if (downloadingCount > 99) "99+" else "$downloadingCount") }
-                                        notificationSettingsMissing(notificationSettings) -> Badge { PrivacyText("!") }
-                                    }
-                                }
-                            }) {
-                                // 处于工具页时「更多」键显示返回弯箭头（返回/撤回），否则显示原九宫格。
-                                Icon(
-                                    painterResource(if (isBackMode) R.drawable.ic_nav_back else destination.icon),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(23.dp),
-                                )
-                            }
-                        },
-                        label = {
-                            // 选中态在文字下方补一条同色圆角细横线，选择态更明确。
-                            // 返回态文字改「返回」，下划线用 40% 主色 —— 返回不是「选中」，
-                            // 实色下划线会让人以为当前停在「更多」页。
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                PrivacyText(
-                                    if (isBackMode) "返回" else destination.label,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    // 底栏是导航坐标，「课表」的「课」保持原样，
-                                    // 否则「？表」认不出是哪个页签。其余换词规则照旧生效。
-                                    skipRules = setOf("课"),
+    // 只按分区高亮，不再回退到 selected：二级页的 selected 不在四项里，
+    // 旧逻辑会算出 -1，整个底栏没有任何选中态。
+    // -1 屏（网站）不属于这四个分区：它在底栏左端有自己的圆钮，
+    // 进站后必须把四个键全部置为未选中，否则会沿用「从首页点进去」的分区、把首页点亮。
+    val onWebSites = selected == Page.WEBSITES
+    val activePage = primaryPage(highlight)
+    val activeIndex = if (onWebSites) -1 else primaryDestinations.indexOfFirst { it.page == activePage }
+    Box(Modifier.fillMaxWidth()) {
+        // 屏宽渐隐板：渐变起点上探 26dp，用与顶部 TopFadeScrim 同构的非线性长尾
+        // 从透明平滑抬升到 0.82，去掉旧版 32% 处就冲到 0.62 的生硬过渡；
+        // 只改绘制不改布局，不加投影，避开八边形老坑。
+        BottomFadeScrim(Modifier.matchParentSize(), extendAbove = 26.dp)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                // 上 6 下 20：栏顶只比按键高一点，同时把整条栏抬离屏幕底边。
+                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 20.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // -1 屏入口放在胶囊左侧：位置本身说明它在首页之前。
+                if (onOpenWebSites != null) {
+                    NavRoundButton(
+                        icon = R.drawable.ic_globe,
+                        description = "打开常用网站",
+                        // -1 屏在底栏没有独立键位，站内时用这颗圆钮自己承担「选中」。
+                        selected = selected == Page.WEBSITES,
+                        onClick = onOpenWebSites,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                }
+                // 椭圆白底板：这是底栏的本体，必须留着——去掉它四个键就像飘在页面文字上。
+                // 底色 98% 不透明度，压在屏宽渐变板上；描边负责把它从内容上「托起来」。
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(60.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = NAV_PLATE_ALPHA),
+                    shape = RoundedCornerShape(30.dp),
+                    // 浅雾蓝细边框：80% 透明，不再用深色实描边压住内容。
+                    border = BorderStroke(1.dp, NAV_HAIRLINE),
+                    // 底板同样不带投影：半透明 + 投影会透出八边形色块（与左侧圆钮同一个坑）。
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
+                ) {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val slot = maxWidth / primaryDestinations.size
+                        // 选中高亮是一个正圆（含图标和文字），不再是横条胶囊。
+                        // 圆比按键槽略小，四周留一点，看起来才像「浮在栏上」而不是撑满。
+                        val circleSize = 50.dp
+                        val circleOffset by animateDpAsState(
+                            targetValue = if (activeIndex >= 0) {
+                                slot * activeIndex + (slot - circleSize) / 2
+                            } else {
+                                0.dp
+                            },
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+                            label = "navCircle",
+                        )
+                        if (activeIndex >= 0) {
+                            Box(
+                                Modifier
+                                    .offset(x = circleOffset, y = 5.dp)
+                                    .size(circleSize)
+                                    .background(themePrimarySoft(), CircleShape),
+                            )
+                        }
+                        Row(Modifier.fillMaxSize()) {
+                            primaryDestinations.forEach { destination ->
+                                val isSelected = !onWebSites && activePage == destination.page
+                                val tint = if (isSelected) themePrimaryDeep()
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                // 按压高亮自己做：默认 ripple 是灰色方角，切换瞬间很「硬」。
+                                // 换成蓝灰径向渐变圆（中心 30% → 边缘全透明），随按压淡入淡出，
+                                // 视觉上就是一块半透明、边缘糊开的蓝灰。
+                                val interaction = remember { MutableInteractionSource() }
+                                val pressed by interaction.collectIsPressedAsState()
+                                val pressAlpha by animateFloatAsState(
+                                    targetValue = if (pressed) 1f else 0f,
+                                    animationSpec = tween(durationMillis = 180),
+                                    label = "navPress",
                                 )
                                 Box(
-                                    Modifier
-                                        .padding(top = 2.dp)
-                                        .width(16.dp)
-                                        .height(2.dp)
-                                        .background(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clickable(
+                                            interactionSource = interaction,
+                                            indication = null,
+                                        ) { onSelected(destination.page) }
+                                        .semantics {
+                                            if (destination.page == Page.MORE) {
+                                                stateDescription = when {
+                                                    downloadingCount > 0 -> "$downloadingCount 个文件下载中"
+                                                    notificationSettingsMissing(notificationSettings) -> "有通知渠道待配置"
+                                                    else -> "账号、设置与关于"
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (pressAlpha > 0.01f) {
+                                        Box(
+                                            Modifier
+                                                .size(52.dp)
+                                                .alpha(pressAlpha)
+                                                .background(
+                                                    Brush.radialGradient(
+                                                        listOf(
+                                                            NAV_PRESS_COLOR.copy(alpha = 0.30f),
+                                                            Color.Transparent,
+                                                        ),
+                                                    ),
+                                                    CircleShape,
+                                                ),
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        BadgedBox(badge = {
                                             when {
-                                                isBackMode -> themePrimaryDeep().copy(alpha = 0.4f)
-                                                isSelected -> themePrimaryDeep()
-                                                else -> Color.Transparent
-                                            },
-                                            RoundedCornerShape(999.dp),
-                                        ),
-                                )
+                                                destination.page == Page.MORE && downloadingCount > 0 -> Badge {
+                                                    PrivacyText(if (downloadingCount > 99) "99+" else "$downloadingCount")
+                                                }
+
+                                                destination.page == Page.MORE && notificationSettingsMissing(notificationSettings) -> Badge {
+                                                    PrivacyText("!")
+                                                }
+
+                                                // 作业角标：只数「未提交且未逾期」，0 不显示，免得长期挂个 0 当噪音。
+                                                destination.page == Page.HOMEWORK && homeworkDueCount > 0 -> Badge {
+                                                    PrivacyText(if (homeworkDueCount > 99) "99+" else "$homeworkDueCount")
+                                                }
+                                            }
+                                        }) {
+                                            Icon(
+                                                painterResource(destination.icon),
+                                                contentDescription = null,
+                                                tint = tint,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.height(2.dp))
+                                        PrivacyText(
+                                            destination.label,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = tint,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            // 底栏是导航坐标，「课表」的「课」保持原样，其余换词规则照旧。
+                                            skipRules = setOf("课"),
+                                        )
+                                    }
+                                }
                             }
-                        },
-                    )
+                        }
+                    }
                 }
             }
         }
@@ -304,116 +436,33 @@ internal fun AppNavigationBar(
 }
 
 @Composable
-internal fun MorePage(
-    notificationSettings: NotificationSettings,
-    downloadingCount: Int,
-    onSelected: (Page) -> Unit,
-) {
-    // 按业务域分成两组。学习工具组沿用主色图标；
-    // 偏好设置组三张卡改中性灰底 + 深色图标，与工具入口在视觉上分开。
-    val learning = listOf(Page.COURSEWARE, Page.EXAMS, Page.SCORES, Page.EVALUATION)
-        .mapNotNull { page -> moreDestinations.firstOrNull { it.page == page } }
-    val preferences = listOf(Page.SETTINGS, Page.NOTIFICATION, Page.TUTORIAL)
-        .mapNotNull { page -> moreDestinations.firstOrNull { it.page == page } }
-    val mainIconBackground = themePrimarySoft()
-    val mainIconTint = themePrimary()
-    val dark = LocalXmuDarkTheme.current
-    val neutralIconBackground = if (dark) Color(0xFF303740) else Color(0xFFE9EAEC)
-    val neutralIconTint = if (dark) Color(0xFFE6E8EB) else Color(0xFF1F2328)
-
-    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        // 删除页面大标题「校园工具」——两个分组小标题已足够表明页面结构，
-        // 与外观与通知等二级页一样，页面顶部直接从第一个分组标题开始。
-        MoreSection(
-            title = "学习工具",
-            destinations = learning,
-            notificationSettings = notificationSettings,
-            downloadingCount = downloadingCount,
-            iconBackground = mainIconBackground,
-            iconTint = mainIconTint,
-            onSelected = onSelected,
-        )
-        Spacer(Modifier.height(6.dp))
-        MoreSection(
-            title = "偏好设置",
-            destinations = preferences,
-            notificationSettings = notificationSettings,
-            downloadingCount = downloadingCount,
-            iconBackground = neutralIconBackground,
-            iconTint = neutralIconTint,
-            onSelected = onSelected,
-        )
-    }
-}
-
-/**更多页的一个分组：小标题 + 若干入口卡。 */
-@Composable
-private fun ColumnScope.MoreSection(
-    title: String,
-    destinations: List<AppDestination>,
-    notificationSettings: NotificationSettings,
-    downloadingCount: Int,
-    iconBackground: Color,
-    iconTint: Color,
-    onSelected: (Page) -> Unit,
-) {
-    PreviewSectionHeader(title)
-    destinations.forEach { destination ->
-        MoreEntryCard(
-            destination = destination,
-            notificationSettings = notificationSettings,
-            downloadingCount = downloadingCount,
-            iconBackground = iconBackground,
-            iconTint = iconTint,
-            onSelected = onSelected,
-        )
-    }
-}
-
-@Composable
-private fun MoreEntryCard(
-    destination: AppDestination,
-    notificationSettings: NotificationSettings,
-    downloadingCount: Int,
-    iconBackground: Color,
-    iconTint: Color,
-    onSelected: (Page) -> Unit,
-) {
-    // 标记「开发中」的入口只展示状态，不进入下级界面。
-    val available = destination.statusLabel.isEmpty()
+private fun NavRoundButton(icon: Int, description: String, selected: Boolean = false, onClick: () -> Unit) {
     Surface(
-        onClick = { if (available) onSelected(destination.page) },
-        enabled = available,
-        shape = AppCardShape,
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = AppCardElevation,
+        onClick = onClick,
+        modifier = Modifier.size(60.dp),
+        // 站内（-1 屏）时这颗钮就是「当前分区」：图标与描边换主色，但**底色不换成实色**。
+        // 它有一半身子露在底板外、直接压在网页上，实色填充会立刻显形（网页是白底，
+        // 一块不透明的浅蓝圆就是最扎眼的东西）。选中态因此只用半透明浅蓝叠色 + 主色描边。
+        color = if (selected) {
+            themePrimarySoft().copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = NAV_PLATE_ALPHA)
+        },
+        shape = CircleShape,
+        // 与椭圆底板同款浅雾蓝细边；选中态靠底色与图标区分，描边不再加深。
+        border = BorderStroke(1.dp, NAV_HAIRLINE),
+        // 投影一律去掉：半透明填充 + 投影在这台设备的 GPU 上会把投影栅格化成一块八边形
+        // 色块透出圆外（v98 教程悬浮键踩过一次，v288 圆钮再踩一次）。托起感由描边承担。
+        shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            PreviewIconBox(destination.icon, containerColor = iconBackground, iconTint = iconTint)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PrivacyText(destination.label, fontWeight = FontWeight.Bold)
-                    if (!available) {
-                        PreviewBadge(destination.statusLabel, PreviewBadgeTone.AMBER)
-                    }
-                }
-                PrivacyText(destination.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                when {
-                    destination.page == Page.NOTIFICATION && notificationSettingsMissing(notificationSettings) ->
-                        PrivacyText("有通知渠道待配置", style = MaterialTheme.typography.labelMedium, color = themeWarning())
-                    destination.page == Page.COURSEWARE && downloadingCount > 0 ->
-                        PrivacyText("$downloadingCount 个文件下载中", style = MaterialTheme.typography.labelMedium, color = themePrimary())
-                }
-            }
-            if (available) {
-                PrivacyText("›", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                painterResource(icon),
+                contentDescription = description,
+                tint = if (selected) themePrimaryDeep() else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(25.dp),
+            )
         }
     }
 }

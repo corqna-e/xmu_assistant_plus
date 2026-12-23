@@ -26,7 +26,7 @@ internal data class AuditEntry(
 )
 
 /**
- * 运行环境权限自检：实机逐项检测通知/电池/自启动/后台/闹钟/目录/定位，
+ * 运行环境权限自检：实机逐项检测通知/电池/自启动/后台/闹钟/目录/定位/相机，
  * 并提供跳转到对应系统设置页的入口。所有系统调用一律 runCatching 兜底，
  * 任何异常都降级为 FAIL 或 MANUAL，绝不向外抛出。
  */
@@ -39,16 +39,38 @@ internal object PermissionAudit {
         autostartEntry(),
         backgroundEntry(context),
         exactAlarmEntry(context),
-        storageEntry(context),
         locationEntry(context),
+        cameraEntry(context),
     )
 
-    /** 打开该项对应的系统设置页。返回 true 表示已成功发起跳转。 */
+    /**
+     * 该项是否是「运行时权限」：这类可以直接弹系统授权框，不需要跳设置页。
+     * 通知在 API 33+ 才算；定位与相机一律是运行时权限。
+     */
+    fun isRuntimePermission(key: String): Boolean = when (key) {
+        "camera", "location" -> true
+        "notification" -> Build.VERSION.SDK_INT >= 33
+        else -> false
+    }
+
+    /** 运行时权限的系统权限名；非运行时权限返回 null。 */
+    fun runtimePermissionName(key: String): String? = when (key) {
+        "camera" -> Manifest.permission.CAMERA
+        "location" -> Manifest.permission.ACCESS_FINE_LOCATION
+        "notification" -> if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null
+        else -> null
+    }
+
+    /**
+     * 打开该项对应的系统设置页（运行时权限被永久拒绝后的兜底）。
+     * 运行时权限正常路径不调这里，而是在页面里直接弹系统授权框。
+     * 返回 true 表示已成功发起跳转。
+     */
     fun openSettings(context: Context, key: String): Boolean = when (key) {
         "notification" -> openNotificationSettings(context)
         "battery" -> openBatterySettings(context)
         "autostart" -> openAutostartSettings(context)
-        "background", "storage", "location" -> openAppDetails(context)
+        "background", "storage", "location", "camera" -> openAppDetails(context)
         "exact_alarm" -> ExamReminder.openExactAlarmSettings(context) || openAppDetails(context)
         else -> false
     }
@@ -93,7 +115,7 @@ internal object PermissionAudit {
         )
     }
 
-    // ---------- 自启动人工确认（落盘持久化） ----------
+    // ---------- 自启动人工确认（v40：改为落盘持久化） ----------
     //
     // 自启动没有系统查询接口，只能由用户现场核对后确认。确认结果以前只存在页面内存里，
     // 每次重新进入本页（进程未变也会因 remember 重建）都要重新确认，实际使用时每次
@@ -130,10 +152,10 @@ internal object PermissionAudit {
      */
     private fun autostartEntry(): AuditEntry = AuditEntry(
         key = "autostart",
-        title = "自启动",
-        summary = "系统不提供查询接口，需人工确认",
+        title = "自启动（需人工确认）",
+        summary = "允许设备重启后自动恢复签到提醒",
         state = AuditState.MANUAL,
-        detail = "在手机管家或系统设置的自启动管理中允许本应用自启动，否则设备重启后签到监控不会自动恢复。确认允许后点击右侧「确认正常」。",
+        detail = "在手机管家或系统设置的自启动管理中允许本应用自启动，否则设备重启后签到提醒不会自动恢复。确认允许后点击右侧「确认正常」。",
     )
 
     /** 后台运行：API 28+ 读 ActivityManager.isBackgroundRestricted，受限即 FAIL；API 26-27 一律 PASS。 */
@@ -148,7 +170,7 @@ internal object PermissionAudit {
             summary = if (restricted) "系统已限制本应用后台运行"
             else "后台运行未受系统限制",
             state = if (restricted) AuditState.FAIL else AuditState.PASS,
-            detail = "关闭系统对本应用的「后台限制」，并避免长期开启省电模式。受限时监控服务会被随时停止。",
+            detail = "关闭系统对本应用的「后台限制」，并避免长期开启省电模式。受限时签到提醒服务会被随时停止。",
         )
     }
 
@@ -164,26 +186,7 @@ internal object PermissionAudit {
             summary = if (canSchedule) "已授权，考试提醒可准点触发"
             else "未授权，考试提醒可能延迟数分钟",
             state = if (canSchedule) AuditState.PASS else AuditState.FAIL,
-            detail = "在「闹钟和提醒」中允许本应用设定精确闹钟。仅影响考试提醒的准点性，不影响签到监控。",
-        )
-    }
-
-    /**
-     * 课件保存位置：课件写公共下载目录，与长图、证明 PDF 统一到「下载/xmu助手plus」，无需任何授权，
-     * 因此这一项不再有「待处理」状态，只需如实告知落点。
-     */
-    private fun storageEntry(context: Context): AuditEntry {
-        val publicWritable = runCatching { CoursewareStorage.canWritePublicDownloads() }.getOrDefault(false)
-        return AuditEntry(
-            key = "storage",
-            title = "课件保存位置",
-            summary = if (publicWritable) {
-                "课件保存到手机「下载 → xmu助手plus」，无需授权"
-            } else {
-                "当前系统版本无法写入公共下载目录，课件保存在应用专属目录"
-            },
-            state = AuditState.PASS,
-            detail = "下载课件无需选目录、无需授权；文件保存后可在课件页点「打开下载目录」直接查看。",
+            detail = "在「闹钟和提醒」中允许本应用设定精确闹钟。仅影响考试提醒的准点性，不影响签到提醒。",
         )
     }
 
@@ -202,6 +205,24 @@ internal object PermissionAudit {
             else "未授权，现场采点无法读取当前位置",
             state = if (granted) AuditState.PASS else AuditState.FAIL,
             detail = "仅在手动点击现场采点、或地图选点定位时读取一次位置，应用不做后台定位。",
+        )
+    }
+
+    /** 相机权限：仅检测运行时授权状态，不主动请求；扫码签到页按需自行发起请求。 */
+    private fun cameraEntry(context: Context): AuditEntry {
+        val granted = runCatching {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        return AuditEntry(
+            key = "camera",
+            title = "相机权限",
+            summary = if (granted) "已授权，可用于二维码签到扫码"
+            else "未授权，二维码签到无法调用相机",
+            state = if (granted) AuditState.PASS else AuditState.FAIL,
+            detail = "仅在手动点「扫码签到」时调用相机；不授权不影响数字签到与自动签到。",
         )
     }
 

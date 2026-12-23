@@ -78,6 +78,15 @@ internal class ExamSectionState(
     var refreshError by mutableStateOf("")
         private set
 
+    /**
+     * 最近一次成功读到考试数据的时间（进程内）。
+     *
+     * 「刷新情况」把考试从课表那一行拆出来单独成行（v285），需要自己的更新时间 ——
+     * 考试走教务域接口，和课表不是同一次请求，不能再借用 schedule 的时间。
+     */
+    var updatedAtMillis by mutableStateOf(0L)
+        private set
+
     /** 悄悄检查/切学期检测到变化并自动更新（页面显示「检测到变化，自动更新」横幅）。 */
     var autoUpdated by mutableStateOf(false)
         private set
@@ -137,6 +146,12 @@ internal class ExamSectionState(
         val next = customExams.filterNot { it.id == id }
         if (next.size == customExams.size) return
         customExams = next
+        persistCustomExams()
+    }
+
+    /** 清空全部自定义考试；「清除本机自定义数据」入口调用。 */
+    fun clearCustomExams() {
+        customExams = emptyList()
         persistCustomExams()
     }
 
@@ -258,6 +273,7 @@ internal class ExamSectionState(
                 result.onSuccess { (fetched, updatedCookie) ->
                     setScoreCookieHeader(updatedCookie)
                     refreshError = ""
+                    updatedAtMillis = System.currentTimeMillis()
                     if (fetched != null) {
                         // 仅当仍为当前选中学期才更新显示
                         if (term == selectedTerm) {
@@ -574,6 +590,7 @@ internal class ExamSectionState(
         manuallySelected = false
         loading = false
         refreshError = ""
+        updatedAtMillis = 0L
         autoUpdated = false
         ExamCache.clear(activity)
         // 取消会推进持久化计划标识，旧缓存读取和已排队广播都不能复活提醒。

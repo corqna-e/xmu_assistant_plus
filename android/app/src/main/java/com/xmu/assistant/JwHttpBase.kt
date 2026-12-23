@@ -211,7 +211,7 @@ internal object JwSessionMarkers {
      * 红线约束：合并只是消除三处实现漂移的可能，判定结果与各客户端
      * 改动前在其自有测试中的行为逐一一致——条件与清单逐字未动。
      *
-     * 补：通用词（请先登录/未登录）必须落在教务/身份域主机上才算会话失效。
+     * v139 补：通用词（请先登录/未登录）必须落在教务/身份域主机上才算会话失效。
      * 校外 Wi-Fi 未认证时请求被劫持到认证门户，门户页同样写着「请先登录」，
      * 此前被判成会话过期，冷启动第一个请求就弹「教务登录已过期」。落点主机为空
      * （无法判定）时保持旧行为，避免真实过期不再触发续登。
@@ -232,7 +232,7 @@ internal object JwSessionMarkers {
      * 红线：仅消除两处复写的漂移面，条件本体（状态码集合 + 登录页分类器）逐字未动；
      * score 的 isScoreSessionExpired 是独立判定面，冻结不并入。
      *
-     * 补：401/403 也要求落点不在外来页面（认证网关常用 401 拦未认证设备）。
+     * v139 补：401/403 也要求落点不在外来页面（认证网关常用 401 拦未认证设备）。
      */
     fun isAuthFailure(code: Int, response: QueryHttpResponse): Boolean {
         val trustedHost = response.url.isBlank() || isAcademicHost(response.url)

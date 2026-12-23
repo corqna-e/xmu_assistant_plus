@@ -4,8 +4,12 @@ import android.app.Activity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
@@ -38,6 +42,8 @@ internal class RollcallSectionState(
     private val username: () -> String,
     /** 调用方已加载的课程列表（复用免重复拉取；空则客户端自行兜底探测）。 */
     private val coursesProvider: () -> List<CourseSummary>,
+    /** 历史签到时间下限（今天以前最近一次开学日零点）；0 表示不设门。 */
+    private val historyCutoffMillis: () -> Long = { 0L },
     private val setPendingSessionRetry: (ModuleReadRetry) -> Unit,
     eventsInitial: List<RollcallEvent> = emptyList(),
     updatedAtMillisInitial: Long = 0L,
@@ -80,9 +86,17 @@ internal class RollcallSectionState(
     var historyUpdatedAtMillis by mutableStateOf(0L)
         private set
 
+    /** 首批已显示、剩余条目仍在后台慢速核实加载。 */
+    var historyMoreLoading by mutableStateOf(false)
+        private set
+
     /** 是否已成功加载过一次（首次进入自动拉取的判定依据）。 */
     var historyLoaded by mutableStateOf(false)
         private set
+
+    /** 全部历史是否已扫描并核实完；false 时缓存里是部分进度，下次进入自动续接。 */
+    private var historyScanComplete = false
+    private var historyCacheLoadStarted = false
 
     /** 强制刷新签到列表。 */
     fun refresh(alreadyRetriedAfterRecovery: Boolean = false, showFeedback: Boolean = true): Boolean {
@@ -187,6 +201,95 @@ internal class RollcallSectionState(
         )
     }
 
+    /** 正在手动提交的记录 ID：只置灰该条卡片的操作，不影响其他签到。 */
+    var manualAnsweringId by mutableStateOf<String?>(null)
+        private set
+
+    /**
+     * 手动提交一条进行中的签到。
+     *
+     * [code] 非空 → 数字签到，按用户输入的码提交；
+     * [coordinate] 非空 → 雷达签到，按指定坐标提交（实时定位或已保存地点）；
+     * 两者都给时以 [code] 优先。
+     *
+     * 返回 null 表示平台已确认成功，否则是可直接展示的失败原因。
+     * 在 IO 线程调用（内部不碰界面状态）。
+     */
+    fun answerManual(rollcallId: String, code: String? = null, coordinate: RadarCoordinate? = null): String? {
+        if (!requireLogin()) return "未登录，无法提交签到"
+        if (code == null && coordinate == null) return "未指定签到方式"
+        val session = sessionEpoch.snapshot(sessionOwner, cookieHeader())
+        val accountId = username()
+        val engine = createEngine(session.cookieHeader)
+        val reason = try {
+            // 与监控、立即签到共用提交门：同一条记录刚被监控交过就不再写第二遍。
+            val submitted = RollcallAnswerGate.answerOnce(
+                accountId = accountId,
+                cookieHeader = session.cookieHeader,
+                rollcallId = rollcallId,
+                canAnswer = { sessionEpoch.isCurrent(session) },
+                answer = {
+                    if (code != null) {
+                        engine.answerNumberWithCode(rollcallId, code)
+                    } else {
+                        engine.answerRadarAt(rollcallId, coordinate!!)
+                    }
+                },
+            )
+            if (submitted) null else engine.lastRadarFailure ?: "平台未确认提交结果"
+        } catch (_: MainSessionExpiredException) {
+            "登录已失效，请重新登录后再试"
+        } catch (e: RollcallAnswerRejectedException) {
+            "签到被平台拒绝：${e.message.orEmpty()}"
+        } catch (e: RollcallAnswerUncertainException) {
+            "提交结果未知（HTTP ${e.responseCode}），请到签到记录核实"
+        } catch (e: Exception) {
+            "签到提交失败：${friendlyMessage(e)}"
+        }
+        if (reason == null) scope.launch { refresh(showFeedback = false) }
+        return reason
+    }
+
+    /**
+     * 手动签到的界面入口：自带忙碌标记与结果提示，UI 只负责选方式。
+     * 提交本身在 IO 线程跑，结果回主线程再提示。
+     */
+    fun answerManualAsync(rollcallId: String, code: String? = null, coordinate: RadarCoordinate? = null) {
+        if (manualAnsweringId != null) {
+            show("上一次手动签到还在提交，请稍候")
+            return
+        }
+        if (!requireLogin()) return
+        manualAnsweringId = rollcallId
+        scope.launch {
+            val reason = withContext(Dispatchers.IO) { answerManual(rollcallId, code, coordinate) }
+            manualAnsweringId = null
+            if (reason == null) show("签到已提交") else showWarning(reason)
+        }
+    }
+
+    /**
+     * 扫码签到：二维码里已经带了 rollcallId 与 data，不需要先拉列表。
+     * 返回 null 表示提交成功，否则是可直接展示的失败原因。
+     * 会在 IO 线程被调用（相机识别后的提交协程），内部不碰界面状态。
+     */
+    fun answerQrByScan(rollcallId: String, data: String): String? {
+        if (!requireLogin()) return "未登录，无法提交签到"
+        val session = sessionEpoch.snapshot(sessionOwner, cookieHeader())
+        val reason = try {
+            createEngine(session.cookieHeader).answerQr(rollcallId, data)
+        } catch (_: MainSessionExpiredException) {
+            "登录已失效，请重新登录后再扫码"
+        } catch (e: Exception) {
+            "签到提交失败：${friendlyMessage(e)}"
+        }
+        if (reason == null) {
+            // 交完立刻重拉一次，卡片状态和刚提交的结果对齐。
+            scope.launch { refresh(showFeedback = false) }
+        }
+        return reason
+    }
+
     /**
      * 一次点击把进行中的签到全部提交：拉列表 → 提交 → 再拉列表，直到没有待提交项。
      * 已提交过的 id 不再提交（平台回执有延迟，重拉时仍可能显示进行中）。
@@ -254,99 +357,199 @@ internal class RollcallSectionState(
         return ForceAnswerReport(hadActive, answered, unfinished)
     }
 
+    private fun withinHistoryCutoff(item: RollcallHistoryItem, cutoff: Long): Boolean =
+        cutoff <= 0L || (item.sortKeyMillis != null && item.sortKeyMillis >= cutoff)
+
     /**
-     * 刷新最近十次签到（SWR：先渲缓存再后台刷新原位更新，失败保留缓存只报错）。
-     * 独立互斥门 "rollcall_history"，与进行中签到的 "rollcall" 互不阻塞，
-     * 顶部「刷新」按钮可让两块并行。
+     * 进入历史页 / 冷启动：先把缓存上屏，再每次向前拉最近 20 条（截止到最近一次开学日）。
+     * 有缓存也照样发起这轮 20 条刷新，不再等手动下拉；缓存原位更新。
      */
-    fun refreshHistory(alreadyRetriedAfterRecovery: Boolean = false): Boolean {
-        if (!requireLogin()) return false
-        if (!requestGate.tryStart("rollcall_history")) return false
-        historyError = ""
-        historyLoading = true
-        val session = sessionEpoch.snapshot(sessionOwner, cookieHeader())
+    fun ensureHistoryLoaded() {
+        if (!loggedIn() || cookieHeader().isBlank()) return
+        if (historyLoading || historyMoreLoading) return
+        if (historyItems.isNotEmpty()) {
+            refreshHistory(background = true)
+            return
+        }
+        if (historyCacheLoadStarted) return
+        historyCacheLoadStarted = true
         val accountId = username()
-        scope.launchGatedRequest(requestGate, "rollcall_history") {
+        val session = sessionEpoch.snapshot(sessionOwner, cookieHeader())
+        val cutoff = historyCutoffMillis()
+        scope.launch(Dispatchers.Main) {
             try {
-                // SWR 缓存先行：IO 线程读盘 → 有缓存先上屏（含上次更新），
-                // 网络回包后原位覆盖；不学 ExamSectionState 构造期同步 IO
-                val cached = runCatching {
-                    loadRollcallHistoryCache(rollcallHistoryCacheFile(activity), accountId)
-                }.getOrNull()
-                if (cached != null && cached.items.isNotEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        if (sessionEpoch.accepts(session, cookieHeader(), loggedIn()) && historyItems.isEmpty()) {
-                            historyItems = cached.items
-                            historyUpdatedAtMillis = cached.fetchedAtMillis
-                        }
+                val cached = withContext(Dispatchers.IO) {
+                    runCatching {
+                        loadRollcallHistoryCache(rollcallHistoryCacheFile(activity), accountId)
+                    }.getOrNull()
+                }
+                if (!sessionEpoch.accepts(session, cookieHeader(), loggedIn())) return@launch
+                if (cached != null) {
+                    val filtered = cached.items.filter { withinHistoryCutoff(it, cutoff) }
+                    if (historyItems.isEmpty() && filtered.isNotEmpty()) {
+                        historyItems = filtered.sortedWith(historyItemOrder)
+                        historyUpdatedAtMillis = cached.fetchedAtMillis
+                        historyLoaded = true
+                        historyScanComplete = cached.scanComplete
                     }
                 }
-                val result = runCatching {
-                    val client = createHistoryClient(session.cookieHeader)
-                    // 阶段一：最近十条选中即上屏，每条状态位「核实中…」——绝不显示聚合值
-                    val preview = client.selectRecentRollcalls(accountId, coursesProvider())
-                    if (preview.isNotEmpty()) {
-                        withContext(Dispatchers.Main) {
-                            if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
-                                historyItems = preview
-                            }
-                        }
+            } finally {
+                historyCacheLoadStarted = false
+            }
+            if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
+                refreshHistory(background = true)
+            }
+        }
+    }
+
+    /**
+     * 刷新历史签到：每次向前拉最近 20 条（截止到最近一次开学日）。
+     * 先核实最近 7 条并上屏（收起「正在刷新」），其余逐条核实、逐条上屏并落盘；
+     * 进程中途被杀时已上屏/已落盘的进度保留，冷启动重进从缓存先显示。
+     * 独立互斥门 "rollcall_history"，与进行中签到的 "rollcall" 互不阻塞。
+     *
+     * [background] 为 true 时是进入页面的自动续接，不提示门占用类的交互消息。
+     */
+    fun refreshHistory(
+        alreadyRetriedAfterRecovery: Boolean = false,
+        background: Boolean = false,
+    ): Boolean {
+        if (!requireLogin()) return false
+        if (!requestGate.tryStart("rollcall_history")) {
+            if (!background && historyMoreLoading) show("历史签到仍在加载，请稍候")
+            return false
+        }
+        historyError = ""
+        historyLoading = true
+        historyMoreLoading = false
+        val session = sessionEpoch.snapshot(sessionOwner, cookieHeader())
+        val accountId = username()
+        val cutoff = historyCutoffMillis()
+        scope.launchGatedRequest(requestGate, "rollcall_history") {
+            suspend fun publish(
+                items: List<RollcallHistoryItem>,
+                fetchedAtMillis: Long,
+                scanComplete: Boolean,
+            ) {
+                val ordered = items
+                    .filter { withinHistoryCutoff(it, cutoff) }
+                    .sortedWith(historyItemOrder)
+                withContext(Dispatchers.Main) {
+                    if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
+                        historyItems = ordered
+                        historyUpdatedAtMillis = fetchedAtMillis
+                        historyLoaded = true
+                        historyScanComplete = scanComplete
                     }
-                    // 阶段二：并发核实本人状态，原位覆盖为准确结论
-                    val resolved = client.resolveOwnStatuses(preview, accountId)
-                    // 落盘放 IO 线程；失败静默（缓存只是加速路径，不阻塞展示）
-                    runCatching {
-                        // 写前校验会话世代：登出已删缓存文件，晚到的在途写不得复活
-                        // （与同函数 UI 写的 accepts 守卫对齐）
-                        if (sessionEpoch.isCurrent(session)) {
+                }
+                withContext(Dispatchers.IO) {
+                    // 写前校验会话世代：登出已删缓存文件，晚到的在途写不得复活。
+                    if (sessionEpoch.isCurrent(session)) {
+                        runCatching {
                             saveRollcallHistoryCache(
                                 rollcallHistoryCacheFile(activity),
-                                RollcallHistorySnapshot(accountId, System.currentTimeMillis(), resolved),
+                                RollcallHistorySnapshot(accountId, fetchedAtMillis, ordered, scanComplete),
                                 isSessionCurrent = { sessionEpoch.isCurrent(session) },
                             )
                         }
                     }
-                    resolved
                 }
-                withContext(Dispatchers.Main) {
-                    try {
-                        if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
-                            val items = result.getOrNull()
-                            if (items != null) {
-                                historyError = ""
-                                historyItems = items
-                                historyUpdatedAtMillis = System.currentTimeMillis()
-                                historyLoaded = true
-                            } else {
-                                // 失败时屏上若停着未核完的预览（状态位空白），如实落为「未知」，
-                                // 不让「核实中…」永久悬挂；此前渲染的旧数据/缓存语义不变
-                                if (historyItems.any { it.ownStatus.isBlank() }) {
-                                    historyItems = historyItems.map { item ->
-                                        if (item.ownStatus.isBlank()) item.copy(ownStatus = STATUS_UNKNOWN) else item
-                                    }
-                                }
-                                val error = result.exceptionOrNull()
-                                    ?: IllegalStateException("读取失败且未携带原因")
-                                if (sessionExpiryAction(error, alreadyRetriedAfterRecovery) == SessionExpiryAction.RECOVER_ONCE) {
-                                    historyError = "登录已过期，正在安全续登"
-                                    setPendingSessionRetry(ModuleReadRetry(ModuleReadRequest.ROLLCALL_HISTORY))
-                                } else {
-                                    // 失败保留已展示数据只报错（SWR 语义）
-                                    historyError = refreshFailureMessage(error)
-                                }
-                            }
+            }
+            try {
+                // 1) 缓存先行：内存空时先显示上次落盘且仍在时间范围内的记录。
+                val cached = withContext(Dispatchers.IO) {
+                    runCatching {
+                        loadRollcallHistoryCache(rollcallHistoryCacheFile(activity), accountId)
+                    }.getOrNull()
+                }
+                val existing = LinkedHashMap<String, RollcallHistoryItem>()
+                cached?.items?.forEach { item ->
+                    if (item.ownStatus.isNotBlank() && withinHistoryCutoff(item, cutoff)) {
+                        existing[item.rollcallId] = item
+                    }
+                }
+                if (existing.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        if (sessionEpoch.accepts(session, cookieHeader(), loggedIn()) && historyItems.isEmpty()) {
+                            historyItems = existing.values.sortedWith(historyItemOrder)
+                            historyUpdatedAtMillis = cached?.fetchedAtMillis ?: System.currentTimeMillis()
+                            historyLoaded = true
                         }
-                    } finally {
+                    }
+                }
+                val client = createHistoryClient(session.cookieHeader)
+                val courses = coursesProvider()
+                // 2) 每次进入/冷启动向前拉最近 20 条（设门：不早于最近一次开学）。
+                val recent = client.selectRecentRollcalls(accountId, courses, ROLLCALL_HISTORY_LIMIT, cutoff)
+                if (recent.isEmpty()) {
+                    publish(existing.values.toList(), System.currentTimeMillis(), scanComplete = true)
+                    withContext(Dispatchers.Main) {
                         if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
                             historyLoading = false
+                            historyMoreLoading = false
+                            historyError = ""
+                        }
+                    }
+                    return@launchGatedRequest
+                }
+                // 3) 首次加载先核实最近 7 条上屏。
+                val firstBatch = recent.take(ROLLCALL_HISTORY_FIRST_BATCH)
+                val resolvedFirst = mergeHistoryNumberCodes(
+                    client.resolveOwnStatuses(firstBatch, accountId),
+                    existing.values.toList(),
+                )
+                resolvedFirst.forEach { existing[it.rollcallId] = it }
+                val rest = recent.drop(ROLLCALL_HISTORY_FIRST_BATCH)
+                val firstDone = rest.isEmpty()
+                publish(existing.values.toList(), System.currentTimeMillis(), scanComplete = firstDone)
+                withContext(Dispatchers.Main) {
+                    if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
+                        historyLoading = false
+                        historyMoreLoading = !firstDone
+                    }
+                }
+                // 4) 其余一条一条核实：每核实一条就上屏并落盘，不并发堆请求。
+                rest.forEachIndexed { index, item ->
+                    ensureActive()
+                    if (!sessionEpoch.isCurrent(session) || !loggedIn()) return@launchGatedRequest
+                    val resolvedOne = mergeHistoryNumberCodes(
+                        client.resolveOwnStatuses(listOf(item), accountId),
+                        existing.values.toList(),
+                    )
+                    resolvedOne.forEach { existing[it.rollcallId] = it }
+                    val done = index == rest.lastIndex
+                    publish(existing.values.toList(), System.currentTimeMillis(), scanComplete = done)
+                    if (done) {
+                        withContext(Dispatchers.Main) {
+                            if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
+                                historyMoreLoading = false
+                                historyError = ""
+                            }
+                        }
+                    } else {
+                        delay(160L)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
+                        if (sessionExpiryAction(e, alreadyRetriedAfterRecovery) == SessionExpiryAction.RECOVER_ONCE) {
+                            historyError = "登录已过期，正在安全续登"
+                            setPendingSessionRetry(ModuleReadRetry(ModuleReadRequest.ROLLCALL_HISTORY))
+                        } else {
+                            // 失败保留已展示数据与已落盘进度只报错（SWR 语义）。
+                            historyError = refreshFailureMessage(e)
                         }
                     }
                 }
             } finally {
-                // 取消时也要收起「核实中」：门已由任务完成回调统一释放，这里只做 UI 收尾。
-                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                // 取消时也要收起加载标志：门已由任务完成回调统一释放，这里只做 UI 收尾。
+                withContext(NonCancellable + Dispatchers.Main) {
                     if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
                         historyLoading = false
+                        historyMoreLoading = false
                     }
                 }
             }
@@ -365,7 +568,21 @@ internal class RollcallSectionState(
         historyLoading = false
         historyError = ""
         historyUpdatedAtMillis = 0L
+        historyMoreLoading = false
         historyLoaded = false
+        historyScanComplete = false
+        historyCacheLoadStarted = false
+    }
+}
+
+/** 历史签到按时间倒序，无时间解析结果的排最后（稳定排序保留接口原顺序）。 */
+private val historyItemOrder = Comparator<RollcallHistoryItem> { a, b ->
+    val aHas = a.sortKeyMillis != null
+    val bHas = b.sortKeyMillis != null
+    when {
+        aHas != bHas -> if (aHas) -1 else 1
+        aHas -> (b.sortKeyMillis ?: 0L).compareTo(a.sortKeyMillis ?: 0L)
+        else -> 0
     }
 }
 

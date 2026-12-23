@@ -52,15 +52,10 @@ internal class RollcallHistoryClient internal constructor(
         username: String,
         preloadedCourses: List<CourseSummary>?,
         historyLimit: Int = ROLLCALL_HISTORY_LIMIT,
+        minTimeMillis: Long = 0L,
     ): List<RollcallHistoryItem> {
-        val profile = getJson("$baseUrl/api/profile")
-        val studentId = if (profile is JSONObject) {
-            firstString(profile, "id", "user_id", "userId", "student_id", "studentId")
-        } else ""
-        if (studentId.isBlank()) error("平台未返回用户 ID，无法定位本人签到")
-
-        val courses = preloadedCourses?.takeIf { it.isNotEmpty() }
-            ?: CoursewareClient(cookieHeader, queryTransport, executorFactory).fetchCourses()
+        val studentId = profileStudentId()
+        val courses = resolveCourses(preloadedCourses)
         if (courses.isEmpty()) return emptyList()
 
         // 学期倒序分批：semesterCode 为空的排最后（视为最旧）
@@ -73,30 +68,70 @@ internal class RollcallHistoryClient internal constructor(
             if (batch.isEmpty()) continue
             val records = boundedParallelMap(batch, MAX_PARALLEL_COURSES) { course ->
                 fetchCourseRollcallRecords(course, studentId)
-            }.flatten()
+            }.flatten().filter { record ->
+                // 设门：不取今天以前最近一次开学之前的记录；时间不可解析的也不纳入。
+                minTimeMillis <= 0L || (record.sortKeyMillis != null && record.sortKeyMillis >= minTimeMillis)
+            }
             collected += records
             // 批结束早停：后续学期更旧，凑够可排序的 historyLimit 条即可收手
             if (collected.count { it.sortKeyMillis != null } >= historyLimit) break
         }
 
-        return collected
-            .sortedWith(
-                compareByDescending<RollcallRecord> { it.sortKeyMillis != null }
-                    .thenByDescending { it.sortKeyMillis ?: Long.MIN_VALUE },
-            )
+        return sortRecords(collected)
             .take(historyLimit)
-            .map { record ->
-                RollcallHistoryItem(
-                    rollcallId = record.rollcallId,
-                    courseId = record.courseId,
-                    courseTitle = record.courseTitle,
-                    type = record.type,
-                    timeDisplay = record.timeDisplay,
-                    sortKeyMillis = record.sortKeyMillis,
-                    ownStatus = "",
-                )
-            }
+            .map { record -> record.toHistoryItem() }
     }
+
+    /**
+     * 全部历史签到的元数据（不查本人状态）：每门课按 page 翻页直到不足一页或无新记录。
+     * 数量可能上百，调用方按 7 条一批慢速核实本人状态，并把进度持续写盘。
+     */
+    fun fetchAllHistoryItems(
+        username: String,
+        preloadedCourses: List<CourseSummary>?,
+        minTimeMillis: Long = 0L,
+    ): List<RollcallHistoryItem> {
+        val studentId = profileStudentId()
+        val courses = resolveCourses(preloadedCourses)
+        if (courses.isEmpty()) return emptyList()
+        val records = boundedParallelMap(courses, MAX_PARALLEL_COURSES) { course ->
+            fetchCourseAllRecords(course, studentId)
+        }.flatten().filter { record ->
+            minTimeMillis <= 0L || (record.sortKeyMillis != null && record.sortKeyMillis >= minTimeMillis)
+        }.distinctBy { it.rollcallId }
+        return sortRecords(records).map { record -> record.toHistoryItem() }
+    }
+
+    private fun profileStudentId(): String {
+        val profile = getJson("$baseUrl/api/profile")
+        val studentId = if (profile is JSONObject) {
+            firstString(profile, "id", "user_id", "userId", "student_id", "studentId")
+        } else ""
+        if (studentId.isBlank()) error("平台未返回用户 ID，无法定位本人签到")
+        return studentId
+    }
+
+    private fun resolveCourses(preloadedCourses: List<CourseSummary>?): List<CourseSummary> {
+        return preloadedCourses?.takeIf { it.isNotEmpty() }
+            ?: CoursewareClient(cookieHeader, queryTransport, executorFactory).fetchCourses()
+    }
+
+    private fun sortRecords(records: List<RollcallRecord>): List<RollcallRecord> =
+        records.sortedWith(
+            compareByDescending<RollcallRecord> { it.sortKeyMillis != null }
+                .thenByDescending { it.sortKeyMillis ?: Long.MIN_VALUE },
+        )
+
+    private fun RollcallRecord.toHistoryItem(): RollcallHistoryItem =
+        RollcallHistoryItem(
+            rollcallId = rollcallId,
+            courseId = courseId,
+            courseTitle = courseTitle,
+            type = type,
+            timeDisplay = timeDisplay,
+            sortKeyMillis = sortKeyMillis,
+            ownStatus = "",
+        )
 
     /** 阶段二（核实）：并发 ≤4 拉本人明细原位回填准确状态；会话过期整体上抛。 */
     fun resolveOwnStatuses(items: List<RollcallHistoryItem>, username: String): List<RollcallHistoryItem> {
@@ -114,11 +149,18 @@ internal class RollcallHistoryClient internal constructor(
     }
 
     /** 单课程的签到记录（两个候选端点依次探测，与桌面 ROLLCALL_ENDPOINT_TEMPLATES 对齐）。 */
-    private fun fetchCourseRollcallRecords(course: CourseSummary, studentId: String): List<RollcallRecord> {
-        val endpoints = listOf(
-            "$baseUrl/api/course/${course.id}/student/$studentId/rollcalls?page=1&page_size=100",
-            "$baseUrl/api/course/${course.id}/student/$studentId/rollcalls",
-        )
+    private fun fetchCourseRollcallRecords(
+        course: CourseSummary,
+        studentId: String,
+        page: Int = 1,
+        allowFallback: Boolean = true,
+    ): List<RollcallRecord> {
+        val endpoints = buildList {
+            add("$baseUrl/api/course/${course.id}/student/$studentId/rollcalls?page=$page&page_size=$HISTORY_PAGE_SIZE")
+            if (allowFallback) {
+                add("$baseUrl/api/course/${course.id}/student/$studentId/rollcalls")
+            }
+        }
         for (endpoint in endpoints) {
             try {
                 val payload = getJson(endpoint, forbiddenMeansSessionExpired = false)
@@ -130,6 +172,32 @@ internal class RollcallHistoryClient internal constructor(
             }
         }
         return emptyList()
+    }
+
+    /** 单课程全部页签到记录：页满且确实带回了新 id 才继续翻页，避免服务端忽略 page 时死循环。 */
+    private fun fetchCourseAllRecords(course: CourseSummary, studentId: String): List<RollcallRecord> {
+        val result = ArrayList<RollcallRecord>()
+        val seen = HashSet<String>()
+        for (page in 1..MAX_HISTORY_PAGES) {
+            val batch = fetchCourseRollcallRecords(
+                course = course,
+                studentId = studentId,
+                page = page,
+                allowFallback = page == 1,
+            )
+            if (batch.isEmpty()) break
+            var added = 0
+            for (record in batch) {
+                if (seen.add(record.rollcallId)) {
+                    result += record
+                    added++
+                }
+            }
+            // 不按“不足一页”早停：服务端可能把每页条数压到小于请求值；
+            // 只在空页或整页都是重复 id（服务端忽略 page）时收手。
+            if (added == 0) break
+        }
+        return result
     }
 
     private fun parseRollcallList(payload: Any, course: CourseSummary): List<RollcallRecord> {
@@ -268,6 +336,8 @@ internal class RollcallHistoryClient internal constructor(
     private companion object {
         const val MAX_PARALLEL_COURSES = 4
         const val MAX_PARALLEL_DETAILS = 4
+        const val HISTORY_PAGE_SIZE = 100
+        const val MAX_HISTORY_PAGES = 30
 
         /** 签到类型词表与桌面 normalize_rollcall_type 同源（flags 先行，type 字段兜底）。 */
         fun rollcallTypeLabel(item: JSONObject): String {
@@ -341,6 +411,30 @@ internal const val STATUS_LATE = "迟到"
 internal fun isTerminalRollcallStatus(status: String?): Boolean =
     status in setOf(STATUS_SIGNED, STATUS_LATE, STATUS_LEAVE)
 
+/**
+ * 平台的历史数字码补查不稳：同一条记录前几天查得到，今天同一接口就返回空。
+ * 已结束条目的码只用于展示与复制，不参与提交（提交由 RollcallEngine 实时查询），
+ * 所以用上一次的码补空值，避免一次成功刷新把屏上已有的码整片抹掉。
+ * 进行中（未签 / 未知 / 未核实）的条目不复用旧值：平台可能已经换码，显示旧码会误导。
+ */
+internal fun mergeHistoryNumberCodes(
+    fresh: List<RollcallHistoryItem>,
+    previous: List<RollcallHistoryItem>,
+): List<RollcallHistoryItem> {
+    if (previous.isEmpty()) return fresh
+    val oldCodes = previous.associate { it.rollcallId to it.numberCode }
+    return fresh.map { item ->
+        if (item.type != "数字签到" || item.numberCode.isNotBlank()) return@map item
+        val old = oldCodes[item.rollcallId].orEmpty()
+        if (old.isBlank() || !isSettledHistoryStatus(item.ownStatus)) item
+        else item.copy(numberCode = old)
+    }
+}
+
+/** 历史条目里可以沿用展示用旧码的终态：本人结果已落定，码不会再变。 */
+private fun isSettledHistoryStatus(status: String): Boolean =
+    status.trim() in setOf(STATUS_SIGNED, STATUS_LATE, STATUS_LEAVE, "缺勤", "缺席", "未到")
+
 /** User-selected presentation fallback only; never use this to confirm attendance or persist a verdict. */
 internal fun historyRollcallDisplayStatus(status: String): String = when {
     status.isBlank() -> "核实中…"
@@ -365,7 +459,11 @@ internal fun historyRollcallStatus(raw: String): String {
         else -> STATUS_UNKNOWN
     }
 }
-internal const val ROLLCALL_HISTORY_LIMIT = 10
+/** 每次冷启动/进入历史页向前拉取的条数（按最近一次开学日设门）。 */
+internal const val ROLLCALL_HISTORY_LIMIT = 20
+
+/** 首次加载先核实并上屏的最近条数，其余逐条核实上屏。 */
+internal const val ROLLCALL_HISTORY_FIRST_BATCH = 7
 
 /**历史区块后台重校的新鲜窗口。 */
 internal const val ROLLCALL_HISTORY_FRESHNESS_MILLIS = 300_000L
@@ -376,7 +474,7 @@ internal const val ROLLCALL_HISTORY_FRESHNESS_MILLIS = 300_000L
 // ---------------------------------------------------------------------------
 
 /** 版本 4 废弃曾把迟到计作已签且缺少 late 分项的旧进度缓存。 */
-internal const val ROLLCALL_HISTORY_CACHE_VERSION = 4
+internal const val ROLLCALL_HISTORY_CACHE_VERSION = 5
 private const val ROLLCALL_HISTORY_CACHE_FILE = "rollcall_history_cache.json"
 private const val TAG = "RollcallHistoryClient"
 
@@ -384,6 +482,8 @@ data class RollcallHistorySnapshot(
     val accountId: String,
     val fetchedAtMillis: Long,
     val items: List<RollcallHistoryItem> = emptyList(),
+    /** 是否已扫描全部课程并核实完所有条目；false 表示上次加载中途退出，冷启动需续接。 */
+    val scanComplete: Boolean = false,
 )
 
 fun rollcallHistoryCacheFile(context: Context): File =
@@ -420,6 +520,7 @@ fun loadRollcallHistoryCache(file: File, accountId: String): RollcallHistorySnap
             accountId = accountId,
             fetchedAtMillis = root.optLong("fetched_at", 0L),
             items = items,
+            scanComplete = root.optBoolean("scan_complete", false),
         )
     }.getOrNull()
 }
@@ -437,6 +538,7 @@ fun saveRollcallHistoryCache(
             .put("version", ROLLCALL_HISTORY_CACHE_VERSION)
             .put("account_id", snapshot.accountId)
             .put("fetched_at", snapshot.fetchedAtMillis)
+            .put("scan_complete", snapshot.scanComplete)
             .put("items", JSONArray(snapshot.items.map { item ->
                 val obj = JSONObject()
                     .put("rollcallId", item.rollcallId)

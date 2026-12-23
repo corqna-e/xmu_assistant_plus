@@ -69,6 +69,11 @@ internal data class RankCache(
      * 而 [result] 会随用户在排名页切换范围而变，混用会让成绩页的名次莫名其妙地跟着变。
      */
     val overall: RankResult? = null,
+    /**
+     * 逐个范围缓存的排名结果：键是 [rankRangeFirstFetchKey]（学年/区间 + 含否校选）。
+     * 「成绩排名」批量计算时命中同指纹缓存就跳过，不重复查教务、不重复提交申请。
+     */
+    val results: Map<String, RankResult> = emptyMap(),
 )
 
 /**
@@ -119,7 +124,7 @@ internal fun rankElectiveLabel(withElectives: Boolean?): String = when (withElec
 }
 
 /**
- * 此前落盘的缓存只有范围名，名里同样带着学年与校选（「…第三学期不含校选」）。
+ * v152 之前落盘的缓存只有范围名，名里同样带着学年与校选（「…第三学期不含校选」）。
  * 结构化字段缺失时退回从这个名字里取，老用户不必为了看到标注重新申请一次计算。
  */
 internal fun rankElectiveFromName(name: String): String = when {
@@ -153,6 +158,39 @@ internal fun isOverallWithoutElectives(term: String, withElectives: Boolean?, ra
     return label == "自入学以来" || label.contains("入学以来")
 }
 
+/**
+ * 「第一次抓取」的档位键：学年 + 含否校选。服务端范围 ID 会随部署变化，
+ * 用可解读的学年口径做键，换部署也不会把已完成的两档重新抓一遍。
+ */
+internal fun rankFirstFetchKey(term: String, withElectives: Boolean?, name: String): String {
+    val year = rankTermLabel(term).ifBlank { rankTermLabel(name) }
+    val elective = when (withElectives) {
+        true -> "含校选"
+        false -> "不含校选"
+        null -> "未知口径"
+    }
+    return "$year|$elective"
+}
+
+internal fun rankRangeFirstFetchKey(range: RankRange): String =
+    rankFirstFetchKey(range.term, range.withElectives, range.name)
+
+internal fun rankResultFirstFetchKey(result: RankResult): String =
+    rankFirstFetchKey(result.term, result.withElectives, result.rangeName)
+
+/** 完成记录：按账号 digest 分开保存，换账号不会继承别人的完成状态。 */
+internal fun rankFirstFetchDone(json: String, accountKey: String): Set<String> = runCatching {
+    val root = JSONObject(json)
+    val array = root.optJSONArray(accountKey) ?: return emptySet()
+    (0 until array.length()).mapNotNull { array.optString(it, "").takeIf { value -> value.isNotBlank() } }.toSet()
+}.getOrDefault(emptySet())
+
+internal fun rankFirstFetchStore(json: String, accountKey: String, keys: Set<String>): String = runCatching {
+    val root = runCatching { JSONObject(json) }.getOrDefault(JSONObject())
+    root.put(accountKey, JSONArray(keys.sorted()))
+    root.toString()
+}.getOrDefault(JSONObject().put(accountKey, JSONArray(keys.sorted())).toString())
+
 internal fun rankNumbersFromText(text: String): RankNumbers? {
     val normalized = text.replace('\u00a0', ' ').replace(Regex("\\s+"), " ")
     val matches = Regex("total number of students in the major is\\s+([0-9,]+)\\s*,?\\s*with a GPA rank of\\s+([0-9,]+)", RegexOption.IGNORE_CASE)
@@ -168,6 +206,11 @@ internal fun rankCacheToJson(cache: RankCache): String = JSONObject().apply {
     put("owner", cache.owner)
     cache.result?.let { r -> put("result", rankResultToJson(r)) }
     cache.overall?.let { r -> put("overall", rankResultToJson(r)) }
+    if (cache.results.isNotEmpty()) {
+        put("results", JSONObject().apply {
+            cache.results.forEach { (key, r) -> put(key, rankResultToJson(r)) }
+        })
+    }
     cache.pending?.let { p -> put("pending", JSONObject().apply {
         put("before", JSONArray(p.beforeIds.toList())); put("rangeId", p.range.id); put("rangeName", p.range.name)
         put("rangeTerm", p.range.term); put("rangeElectives", p.range.withElectives ?: JSONObject.NULL)
@@ -211,8 +254,19 @@ internal fun rankCacheFromJson(json: String, owner: String): RankCache = runCatc
                 it.optString("rangeTerm"), it.optElectives("rangeElectives"), it.optInt("rangeSemesters")),
             it.getLong("requested"), it.getString("fingerprint"), it.optString("id"))
     }
+    val results = LinkedHashMap<String, RankResult>()
+    root.optJSONObject("results")?.let { obj ->
+        obj.keys().forEach { key ->
+            obj.optJSONObject(key)?.let { entry ->
+                runCatching { parseRankResult(entry) }.getOrNull()?.let { results[key] = it }
+            }
+        }
+    }
+    // 老缓存只有 result / overall：补进逐范围缓存，避免升级后第一次点击全部重算。
+    result?.let { results.putIfAbsent(rankResultFirstFetchKey(it), it) }
+    overall?.let { results.putIfAbsent(rankResultFirstFetchKey(it), it) }
     RankCache(owner, result, pending, root.optLong("lastSubmitAt"),
-        root.optString("lastSubmitRangeId"), root.optString("selectedRangeId"), overall)
+        root.optString("lastSubmitRangeId"), root.optString("selectedRangeId"), overall, results)
 }.getOrDefault(RankCache(owner))
 
 /** 旧缓存没有这两个键，缺键与显式 null 都按「未知」处理，绝不默认成不含校选。 */

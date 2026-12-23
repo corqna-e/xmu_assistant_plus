@@ -348,12 +348,12 @@ class RollcallMonitorService : Service() {
     internal fun createNotificationChannels() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "虾大助手Plus后台监控", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL_ID, "虾大助手Plus后台签到提醒", NotificationManager.IMPORTANCE_LOW)
         )
         // 旧通道已创建为 LOW，Android 不允许应用直接提升其重要性。提醒使用独立 ID，
         // 常驻服务仍保持安静；后续创建不会覆盖用户对提醒通道的静音/禁用选择。
         manager.createNotificationChannel(
-            NotificationChannel(REMINDER_CHANNEL_ID, "虾大助手Plus签到与监控提醒", NotificationManager.IMPORTANCE_DEFAULT)
+            NotificationChannel(REMINDER_CHANNEL_ID, "虾大助手Plus签到提醒", NotificationManager.IMPORTANCE_DEFAULT)
         )
         // 故障转移需要横幅甚至在锁屏弹出，必须单独一个高重要性通道（已有通道的重要性不可上调）。
         manager.createNotificationChannel(
@@ -417,7 +417,7 @@ class RollcallMonitorService : Service() {
         systemEnabled: Boolean = AssistantSettings(this).notifications().systemEnabled,
     ): Boolean = postReminderNotification(MONITOR_PROBLEM_NOTIFICATION_ID, systemEnabled) {
         Notification.Builder(this, REMINDER_CHANNEL_ID)
-            .setContentTitle("虾大助手Plus 后台监控异常")
+            .setContentTitle("虾大助手Plus 签到提醒异常")
             .setContentText(message)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(mainPendingIntent())
@@ -522,7 +522,7 @@ class RollcallMonitorService : Service() {
             // 待机时如实告知“没在检查”，否则用户看到常驻通知会以为它一直在跑。
             idleNote != null -> "$idleNote · 待机中不发请求"
             failures > 0 -> "最近失败 $failures 次：${settings.monitorLastError.ifBlank { "请检查网络或登录状态" }}"
-            else -> "监控中 · 最近检查：$lastCheck · 间隔 $interval 秒"
+            else -> "签到提醒中 · 最近检查：$lastCheck · 间隔 $interval 秒"
         }
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("虾大助手Plus")

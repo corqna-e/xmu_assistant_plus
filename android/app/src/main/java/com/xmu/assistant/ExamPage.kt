@@ -99,7 +99,7 @@ fun ExamPage(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = PageBottomPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
         item {

@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -20,36 +22,45 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import java.io.File
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,9 +73,11 @@ import kotlinx.coroutines.withContext
  * （从 XmuAssistantApp 提取，调用位置不变；summary/validTerms 等其余状态由
  *ExamSectionState 构造后的 init 协程从磁盘缓存异步回填。）
  */
+/** 「关于」页里版本行与反馈行指向的仓库地址（与 UpdateChecker 的 API 仓库一致）。 */
+private const val GITHUB_PROJECT_URL = "https://github.com/corqna-e/xmu_assistant_plus"
+
 @Composable
-internal fun rememberExamSection(
-    activity: ComponentActivity,
+internal fun rememberExamSection(    activity: ComponentActivity,
     requestGate: RequestGate,
     sessionEpoch: SessionEpoch,
     sessionOwner: SessionOwner,
@@ -130,7 +143,7 @@ internal fun rememberExamSection(
 }
 
 /**
- * 首页只读渲染态分组：
+ * 首页只读渲染态分组（2026-08-27 参数收敛第一批，批次三·宁少勿破）：
  * 仅聚合「值语义」的展示输入；凡读写器成对的 stale-guard 参数组
  * （accountTransition 設置器、monitorTransition 全家、busyNow 读取器等）
  * 一律保持独立成对参数，不收拢以免破坏守卫语义。
@@ -243,16 +256,21 @@ internal fun MainScreen(
     exam: ExamSectionState,
     schedule: ScheduleSectionState,
     courseware: CoursewareSectionState,
+    homework: HomeworkSectionState,
     settings: AssistantSettings,
     requireLogin: () -> Boolean,
     show: (String) -> Unit,
     onModuleEntered: (Page) -> Unit,
     backTarget: Page,
+    /** 底栏高亮的分区：二级页沿用进入它的一级页（在哪进的就高亮哪个）。 */
+    navSection: Page,
     testNotifications: (NotificationSettings) -> Unit,
     onRefreshCourses: () -> Unit,
     onOpenBackgroundSettings: () -> Unit,
     refreshMonitorHealth: () -> Unit,
     requestNotificationPermissionIfNeeded: () -> Unit,
+    /**运行环境检查里点运行时权限项时直接弹系统授权框。 */
+    requestAuditPermission: (String) -> Unit,
     /**底栏「首页」键当页再次点击 → 刷新各页面数据（课表/签到/考试/成绩/课件）。 */
     onHomeRefresh: () -> Unit = {},
     /**桌面小组件指定的课表视图与请求序号（WEEK / AGENDA）。 */
@@ -260,6 +278,8 @@ internal fun MainScreen(
     scheduleViewRequestSeq: Int = 0,
     /**长按图标「自动签到」快捷方式的开关请求序号（0 表示本次没有请求）。 */
     autoToggleSeq: Int = 0,
+    /**首页下拉刷新网站的序号：网站页据此重载当前页。 */
+    webRefreshSeq: Int = 0,
 ) {
     // App 内切换外观、或系统深浅色切换导致 Activity 重建时，立刻重建两张桌面卡片，
     // 让组件配色与 App 内「外观」设置一致（RemoteViews 存的是静态颜色，不会自己跟着变）。
@@ -279,16 +299,187 @@ internal fun MainScreen(
     val (toast, toastSeverity, busy, downloadingCount) = status
     // 设置页写入的是 prefs，不是 Compose State；递增此值让课表页重读校准周次。
     val manualWeekRevision = remember { mutableIntStateOf(0) }
+    // 作业页点「测试」→ 网站页打开对应测试基本信息页。URL + 序号一起下发，网站页消费一次。
+    var webOpenUrl by rememberSaveable { mutableStateOf("") }
+    var webOpenSeq by rememberSaveable { mutableIntStateOf(0) }
+    // 从作业页点进测试去网页答题后，回到作业页自动刷新一次以拿到最新提交状态与成绩。
+    var homeworkRefreshSeq by rememberSaveable { mutableIntStateOf(0) }
+    // 首页「教评助手」→ 网站页自动进入评课页（未登录点厦大账号登录并注入脚本）。
+    var evalOpenSeq by rememberSaveable { mutableIntStateOf(0) }
+    // 一级页顶栏收缩进度：课表自带滚动容器主动上报，其余一级页在共享滚动分支里采样。
+    // 切页即归零，避免带着上一页的收起态进新页。
+    val headerProgress = remember { mutableFloatStateOf(0f) }
+    // 顶栏标题入场动画只看「上一次所在页」：只有从四个一级页进入二级页时才向右滑入，
+    // 二级页之间互跳（设置→自动签到策略、成绩→专业排名等）直接停在居中位。
+    var brandPreviousPage by remember { mutableStateOf(page) }
+    val brandEnteredFromPrimary = primaryDestinations.any { it.page == brandPreviousPage }
+    SideEffect { brandPreviousPage = page }
+    // 吸附时长：默认 220ms（滚动时的收起/展开）。只有从「已收起的一级页」切到另一张一级页、
+    // 顶栏需要展开时才临时放慢到 340ms；动画结束后立刻恢复 220ms，不影响后续滚动。
+    var collapseAnimMs by remember { mutableIntStateOf(220) }
+    // 刷新情况的「本次登录是否更新」基线：换号后重置，避免旧账号缓存时间戳
+    // 落在同一进程启动时间之后而被误判成「已更新」。说明行仍显示最近刷新时间。
+    var sessionStartMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(username) { sessionStartMillis = System.currentTimeMillis() }
+    // 收起方向 0→45%、展开方向 100→35% 都按滚动百分比实时跟随，显示中间态；
+    // 一旦越过阈值就强制吸附到终态。
+    val headerCollapse by animateFloatAsState(
+        targetValue = when {
+            headerProgress.floatValue >= 0.45f -> 1f
+            headerProgress.floatValue <= 0.35f -> 0f
+            else -> headerProgress.floatValue
+        },
+        animationSpec = tween(collapseAnimMs),
+        label = "headerCollapse",
+    )
+    LaunchedEffect(page) {
+        val enteringPrimary = page == Page.HOME || primaryDestinations.any { it.page == page }
+        collapseAnimMs = if (enteringPrimary && headerCollapse >= 0.5f) 340 else 220
+        headerProgress.floatValue = 0f
+        delay(400)
+        collapseAnimMs = 220
+    }
+    // 顶部渐隐强度：跟随滚动进度 0→1（240px），derivedStateOf 避免每帧 offset 变化触发整页重组。
+    val scrimStrength by remember { derivedStateOf { headerProgress.floatValue.coerceIn(0f, 1f) } }
+    // 已记住账号只在切页 / 登录态 / 记住密码开关 / 移除账号后重读加密 prefs，
+    // 避免 toast、busy 一变就整棵树重组时白解密一遍。网站页和账号卡共用这份。
+    var savedAccountsRevision by remember { mutableIntStateOf(0) }
+    // 顶栏「未联网」徽标：监听系统网络能力变化，校园网未认证也算未联网。
+    val networkReachable = rememberNetworkReachable()
+    val savedAccountsForHome = remember(
+        page,
+        accountTransitionInProgress,
+        settings.rememberAccounts,
+        savedAccountsRevision,
+    ) { settings.savedAccounts() }
+    // 账号卡的学期 / 周次：与课表页共用同一套推导（校准优先、官方校历兜底），
+    // 不在账号卡里另算一套，避免两处显示不一致。
+    val accountTermLabel = remember(schedule.termCode) { formatTermLabel(schedule.termCode) }
+    val accountWeekLabel = remember(
+        schedule.termCode,
+        schedule.cache.inferredCalendars,
+        manualWeekRevision.intValue,
+    ) {
+        val calendar = schedule.cache.inferredCalendars[schedule.termCode]
+            ?: xmuAcademicCalendarForTerm(schedule.termCode)
+        val maxWeeks = calendar?.totalWeeks ?: 19
+        val manual = settings.manualAcademicWeek(schedule.termCode)
+        val week = if (manual in 1..maxWeeks && schedule.cache.inferredCalendars[schedule.termCode] == null) {
+            manual
+        } else {
+            xmuAcademicWeekFor(calendar, LocalDate.now()).week
+        }
+        if (week != null && week > 0) "第 $week 周" else "周次未知"
+    }
     // 底栏键当页再次点击的行为载体 ——
     // 课表视图切换用自增序号传给 SchedulePage；首页滚动状态由渲染侧注册上来。
     val scheduleViewToggle = remember { mutableIntStateOf(0) }
     var homeScrollState by remember { mutableStateOf<ScrollState?>(null) }
-    // 教程页右侧悬浮跳模块键 —— 滚动状态与四模块定位状态由外层持有。
-    var tutorialScrollState by remember { mutableStateOf<ScrollState?>(null) }
-    val tutorialJump = remember { TutorialJumpState() }
     // 考试并入课表 —— 从本地缓存读全部学期的考试（纯本地读盘，不发请求），
     // 这样不必先进入考试页，课表里也能看到考试；exam.summary 变化时重读一次。
     var cachedExams by remember { mutableStateOf(emptyList<XmuExam>()) }
+    // 自定义日程（单次 / 每周重复）：新建入口在首页，条目并入课表-日程视图。
+    // 整表放内存（条目少），落盘走 IO 线程；登出/换号不清理。
+    var customAgendas by remember { mutableStateOf(emptyList<CustomAgenda>()) }
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) { CustomAgendaStore.load(activity) }
+        if (customAgendas.isEmpty()) customAgendas = loaded
+    }
+    // 应用内更新：只在用户点「检查更新」时联网查 GitHub Release，不做启动静默检查。
+    // 状态全在本函数内，关掉弹窗即丢弃；下载包落 filesDir/updates，不需要存储权限。
+    var updateSheetOpen by remember { mutableStateOf(false) }
+    var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Checking) }
+    var updatePackage by remember { mutableStateOf<File?>(null) }
+    val currentVersion = remember { UpdateChecker.currentVersion(activity) }
+    // 自动更新开关（关于页）：打开后每次启动最多查一次，24 小时内不重复联网。
+    var autoCheckUpdate by remember { mutableStateOf(settings.autoCheckUpdate) }
+    LaunchedEffect(Unit) {
+        if (!settings.autoCheckUpdate) return@LaunchedEffect
+        val last = settings.updateCheckedAtMillis
+        if (System.currentTimeMillis() - last < 24 * 60 * 60 * 1000L) return@LaunchedEffect
+        settings.updateCheckedAtMillis = System.currentTimeMillis()
+        // 静默检查：只有真的存在更高 versionCode 才弹窗，失败不打扰（不弹 toast）。
+        UpdateChecker.fetchLatest().onSuccess { info ->
+            if (info != null && info.versionCode > currentVersion.second) {
+                updatePackage = null
+                updateState = UpdateUiState.Available(info)
+                updateSheetOpen = true
+            }
+        }
+    }
+    // 自动更新开关现在只在「检查更新」弹窗右上切换，处理逻辑照旧。
+    fun setAutoCheckUpdate(enabled: Boolean) {
+        autoCheckUpdate = enabled
+        settings.autoCheckUpdate = enabled
+        // 重新打开时立刻允许下一次检查，不必等 24 小时节流。
+        settings.updateCheckedAtMillis = 0L
+        show(if (enabled) "已开启自动更新" else "已关闭自动更新")
+    }
+    fun checkForUpdate() {
+        updateSheetOpen = true
+        updateState = UpdateUiState.Checking
+        settings.updateCheckedAtMillis = System.currentTimeMillis()
+        workScope.launch {
+            UpdateChecker.fetchLatest()
+                .onSuccess { info ->
+                    updatePackage = null
+                    updateState = when {
+                        info == null -> UpdateUiState.NoRelease
+                        info.versionCode <= currentVersion.second -> UpdateUiState.UpToDate(currentVersion.first)
+                        else -> UpdateUiState.Available(info)
+                    }
+                }
+                .onFailure {
+                    updateState = UpdateUiState.Failed(it.message ?: "检查更新失败，请检查网络后重试")
+                }
+        }
+    }
+    fun startUpdateDownload(info: AppUpdateInfo) {
+        updateState = UpdateUiState.Downloading(0)
+        workScope.launch {
+            UpdateChecker.download(activity, info) { progress ->
+                // 进度在 IO 线程推进，回主线程再写 Compose 状态。
+                activity.runOnUiThread { updateState = UpdateUiState.Downloading(progress) }
+            }
+                .onSuccess { file ->
+                    updatePackage = file
+                    updateState = UpdateUiState.Downloaded(info)
+                }
+                .onFailure {
+                    updateState = UpdateUiState.Failed(it.message ?: "下载失败，请稍后重试")
+                }
+        }
+    }
+    fun installUpdate() {
+        val file = updatePackage ?: return
+        when (UpdateChecker.install(activity, file)) {
+            InstallOutcome.Started -> Unit
+            InstallOutcome.NeedPermission -> show("请在系统页面允许「安装未知应用」，返回后再点安装")
+            InstallOutcome.Failed -> show("没能拉起系统安装器，请稍后重试")
+        }
+    }
+
+    fun persistAgendas(list: List<CustomAgenda>) {        customAgendas = list
+        workScope.launch(Dispatchers.IO) {
+            CustomAgendaStore.save(activity, list)
+            // 今日课程组件也显示当天的日程，增删后立即刷新桌面，不必等下次课表同步。
+            runCatching { ScheduleWidgetProvider.refreshAll(activity) }
+        }
+    }
+    fun saveAgenda(agenda: CustomAgenda) {
+        val index = customAgendas.indexOfFirst { it.id == agenda.id }
+        val next = if (index >= 0) {
+            customAgendas.toMutableList().also { it[index] = agenda }
+        } else {
+            customAgendas + agenda
+        }
+        persistAgendas(next)
+        show("已添加日程")
+    }
+    fun deleteAgenda(id: String) {
+        val next = customAgendas.filterNot { it.id == id }
+        if (next.size != customAgendas.size) persistAgendas(next)
+    }
     LaunchedEffect(exam.summary) {
         cachedExams = withContext(Dispatchers.IO) { ExamCache.loadAllExams(activity) }
     }
@@ -343,7 +534,7 @@ internal fun MainScreen(
         MonitorControlTileService.requestResync(activity)
         setMonitorRunning(true)
         refreshMonitorHealth()
-        if (toastOnStarted) show("签到监控已开启")
+        if (toastOnStarted) show("签到提醒已开启")
         return true
     }
     // 自动签到的唯一写入口：首页卡片开关与长按图标快捷方式共用，行为不会两处漂移。
@@ -360,7 +551,7 @@ internal fun MainScreen(
                 if (!monitorRunning) {
                     val started = startMonitor(toastOnStarted = false)
                     show(
-                        if (started) "已开启自动签到 · 已自动启动签到监控"
+                        if (started) "已开启自动签到 · 已自动启动签到提醒"
                         else "已开启数字和雷达自动处理"
                     )
                 } else {
@@ -368,7 +559,7 @@ internal fun MainScreen(
                 }
             }
             stopMonitorWhenDisabled && monitorRunning -> {
-                show("已关闭自动签到，正在停止签到监控")
+                show("已关闭自动签到，正在停止签到提醒")
                 homeActions.onStopMonitor(monitor.monitorTransitionInProgress, monitor.monitorTransitionId)
             }
             else -> show("已关闭数字和雷达自动处理，仍会保留签到提醒")
@@ -390,6 +581,41 @@ internal fun MainScreen(
         applyAutoAnswer(enabled = !autoOn, stopMonitorWhenDisabled = true)
     }
     val radarCoordinateStore = remember(activity) { RadarCoordinateStore(activity) }
+    // 「按当前位置签到」：位置必须是此刻这里，所以每次点击都重新采样，不缓存。
+    // 权限沿用课程坐标页那一套（ACCESS_FINE/COARSE 已在清单声明）。
+    val locationContext = LocalContext.current
+    var gpsPendingRollcallId by remember { mutableStateOf<String?>(null) }
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val target = gpsPendingRollcallId
+        gpsPendingRollcallId = null
+        if (target == null) return@rememberLauncherForActivityResult
+        if (grants.values.none { it }) {
+            show("需要定位权限才能按当前位置签到")
+            return@rememberLauncherForActivityResult
+        }
+        LocationCapture.request(locationContext) { captured ->
+            if (captured == null) {
+                show("读取当前位置失败，请到窗边或室外重试，或改用已保存的地点")
+            } else {
+                rollcall.answerManualAsync(
+                    rollcallId = target,
+                    coordinate = RadarCoordinate(
+                        id = "gps:now",
+                        courseId = "",
+                        courseTitle = "",
+                        name = "当前位置",
+                        latitude = captured.latitude,
+                        longitude = captured.longitude,
+                        source = "gps",
+                        preferred = false,
+                        accuracyMeters = captured.accuracyMeters,
+                    ),
+                )
+            }
+        }
+    }
     var coordinateTarget by remember(username, loggedIn) { mutableStateOf<CourseSummary?>(null) }
     val currentSemesterCoordinateCourses = remember(courses, schedule.termCode, schedule.entries) {
         currentTermCoordinateCourses(courses, schedule.termCode, schedule.entries)
@@ -434,7 +660,10 @@ internal fun MainScreen(
             activity.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
             onDispose { }
         }
-        AppBackNavigation(page, backTarget, onSelected = onModuleEntered)
+        AppBackNavigation(page, backTarget, onSelected = { target ->
+            // 网站页（-1 屏）按返回不回首页：退回桌面（任务转后台），与「从 -1 屏退出」一致。
+            if (page == Page.WEBSITES) activity.moveTaskToBack(true) else onModuleEntered(target)
+        })
         // 外层用 surface（白）承接系统状态栏/导航栏区域，
         // 内容区的浅蓝白背景改为画在 safeDrawingPadding() 之后（只覆盖安全区内部）。
         // 之前 background 画在 safeDrawingPadding() 之前，把底部手势条/三键区域也刷成
@@ -443,8 +672,13 @@ internal fun MainScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .safeDrawingPadding()
-                    .imePadding()
+                    // safeDrawingPadding() 含 IME：键盘一弹整个根容器连底栏一起被抬高。
+                    // 这里只吃系统栏 + 刘海，IME 由各页按需追加（网站页永不追加）。
+                    .windowInsetsPadding(
+                        WindowInsets.systemBars.union(WindowInsets.displayCutout),
+                    )
+                    // 网站页自己给底栏留固定高度；吃全局 imePadding 会让这块留白随输入法上抬。
+                    .then(if (page == Page.WEBSITES) Modifier else Modifier.imePadding())
                     .background(MaterialTheme.colorScheme.background),
             ) {
                 // 底部提示的「值」先算好，但渲染移到本 Box 末尾的覆盖层，
@@ -464,9 +698,26 @@ internal fun MainScreen(
                     toast.isNotBlank() && toastSubstringWarning -> ToastSeverity.WARNING
                     else -> ToastSeverity.INFO
                 }
+                // 扫码页是全屏相机，标题栏与底栏都让位；页面自己画顶栏。
+                // 网站页按用户口径也要整条标题栏（「网站」）消失，WebView 铺满；
+                // 底栏不受影响（-1 屏仍靠底栏网站键进入）。
+                // 签到页改成底部弹窗：顶栏大标题与底栏一并让位，底层只留空白背景。
+                val fullBleed = page == Page.QR_SCAN || page == Page.WEBSITES || page == Page.ROLLCALL
+                // 顶栏改成覆盖层后，留白必须落在「滚动内容」里，不能落在外层 Column：
+                // 外层留白会把滚动视口整个切到顶栏下方，内容永远滚不到顶栏底下，
+                // 于是 91% 白底下什么都没有，看起来还是不透明。
+                val headerTopInset = brandHeaderHeight(0f) + 10.dp
+                val primaryScrollPage = page == Page.HOME || primaryDestinations.any { it.page == page }
+                val outerTopPadding = when {
+                    // 状态栏下沿不再留 6dp：那 6dp 露出的正是根 Box 的浅蓝 background，
+                    // 夹在状态栏纯白和卡片之间形成一条淡蓝硬边（顶栏 fade 到 0 后尤其明显）。
+                    // 一级页内容直接贴状态栏下沿，淡蓝带随之消失。
+                    fullBleed || primaryScrollPage -> 0.dp
+                    else -> headerTopInset
+                }
                 // 不再给整个 Column 加水平内边距或 760dp 宽度上限，
                 // 否则底部导航栏永远左右留白、宽屏还会居中收窄。
-                // 水平 13dp 内边距下放到标题栏／内容区／提示条三个子项，底栏保持铺满。
+                // 水平 13dp 内边距下放到内容区／提示条两个子项，底栏保持铺满。
                 Column(
                     modifier = Modifier
                         .fillMaxHeight()
@@ -474,27 +725,14 @@ internal fun MainScreen(
                         .align(Alignment.TopCenter)
                         // 去掉底部 6dp，让底栏直接贴到安全区底，
                         // 与下方白色系统导航条区域连成完整一块。
-                        .padding(top = 6.dp),
+                        .padding(top = outerTopPadding),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 13.dp)) {
-                        BrandHeader(
-                            loggedIn = loggedIn,
-                            page = page,
-                            titleOverride = if (page == Page.COURSE_LOCATION && currentTermCoordinateTarget != null) {
-                                "${currentTermCoordinateTarget.title} · 课程坐标"
-                            } else null,
-                            showBack = page != Page.HOME && primaryDestinations.none { it.page == page },
-                            onBack = { onModuleEntered(backTarget) },
-                            // 底栏四页是一级界面，标题不做字母遮蔽。
-                            primaryPage = page == Page.HOME || primaryDestinations.any { it.page == page },
-                        )
-                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .padding(horizontal = 13.dp),
+                            .padding(horizontal = if (fullBleed) 0.dp else 13.dp),
                     ) {
                         PageStateHost(page = page, owner = if (loggedIn) username else "") {
                         when (page) {
@@ -521,13 +759,43 @@ internal fun MainScreen(
                                     // 考试并入课表（抓取 + 自定义）。
                                     examEntries = cachedExams,
                                     customExamEntries = exam.customExams,
+                                    // 作业截止并入日程（只读，数据来自作业页的同一份状态）。
+                                    homeworkItems = homework.items,
+                                    onOpenHomework = { onModuleEntered(Page.HOMEWORK) },
+                                    // 自定义日程也同样落到日程视图（四类条目之一）。
+                                    customAgendaEntries = customAgendas,
+                                    // 日程卡上的「编辑」直接复用首页那套保存/删除。
+                                    onSaveAgenda = ::saveAgenda,
+                                    onDeleteAgenda = ::deleteAgenda,
                                     // 桌面小组件点开时落到指定视图。
                                     requestedView = scheduleViewRequest,
                                     requestedViewSeq = scheduleViewRequestSeq,
                                     // 课表页顶部「第N周 · 本周」点击 → 设置 - 当前周次内页。
                                     onOpenManualWeek = { onModuleEntered(Page.CURRENT_WEEK) },
+                                    // 顶部留白放在课表自己的滚动内容里，内容才能从顶栏下面滚过。
+                                    contentTopPadding = headerTopInset,
+                                    onScrollProgress = { headerProgress.floatValue = it },
+                                    show = show,
                                 )
                             }
+                            Page.WEBSITES -> key(page) {
+                                WebSitesPage(
+                                    appUsername = username,
+                                    appPassword = password,
+                                    appLoggedIn = loggedIn,
+                                    rememberPassword = settings.rememberAccounts,
+                                    savedAccounts = savedAccountsForHome,
+                                    refreshSeq = webRefreshSeq,
+                                    requestedUrl = webOpenUrl,
+                                    requestedSeq = webOpenSeq,
+                                    evalEntrySeq = evalOpenSeq,
+                                    show = show,
+                                )
+                            }
+                            Page.QR_SCAN -> QrScanPage(
+                                onBack = { onModuleEntered(Page.ROLLCALL) },
+                                submit = { rollcallId, data -> rollcall.answerQrByScan(rollcallId, data) },
+                            )
                             Page.ROLLCALL -> RollcallStatusPage(
                                 events = rollcall.events,
                                 loading = rollcall.loading,
@@ -555,7 +823,7 @@ internal fun MainScreen(
                                             settings.saveRollcall(next)
                                             AppShortcuts.update(activity)
                                             if (!monitorRunning) startMonitor(toastOnStarted = false)
-                                            show("当前没有进行中的签到，已开启监控与自动签到")
+                                            show("当前没有进行中的签到，已开启签到提醒与自动签到")
                                         },
                                     )
                                 },
@@ -564,7 +832,76 @@ internal fun MainScreen(
                                     rollcall.refresh()
                                     rollcall.refreshHistory()
                                 },
+                                manualAnsweringId = rollcall.manualAnsweringId,
+                                onAnswerNumber = { rollcallId, code ->
+                                    rollcall.answerManualAsync(rollcallId, code = code)
+                                },
+                                onAnswerGps = { rollcallId ->
+                                    if (LocationCapture.hasPermission(locationContext)) {
+                                        LocationCapture.request(locationContext) { captured ->
+                                            if (captured == null) {
+                                                show("读取当前位置失败，请到窗边或室外重试，或改用已保存的地点")
+                                            } else {
+                                                rollcall.answerManualAsync(
+                                                    rollcallId = rollcallId,
+                                                    coordinate = RadarCoordinate(
+                                                        id = "gps:now",
+                                                        courseId = "",
+                                                        courseTitle = "",
+                                                        name = "当前位置",
+                                                        latitude = captured.latitude,
+                                                        longitude = captured.longitude,
+                                                        source = "gps",
+                                                        preferred = false,
+                                                        accuracyMeters = captured.accuracyMeters,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        gpsPendingRollcallId = rollcallId
+                                        locationPermissionLauncher.launch(
+                                            arrayOf(
+                                                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                                                android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                                            ),
+                                        )
+                                    }
+                                },
+                                onAnswerStored = { rollcallId ->
+                                    val event = rollcall.events.firstOrNull { it.id == rollcallId }
+                                    val preferred = event?.let {
+                                        radarCoordinateStore.preferredFor(it.courseId, it.courseTitle)
+                                    }
+                                    if (preferred == null) {
+                                        show("本课程还没有保存地点，请先在「坐标管理」里添加")
+                                    } else {
+                                        rollcall.answerManualAsync(rollcallId, coordinate = preferred)
+                                    }
+                                },
+                                onScan = { onModuleEntered(Page.QR_SCAN) },
+                                onDismiss = { onModuleEntered(backTarget) },
                             )
+                            Page.ROLLCALL_HISTORY -> {
+                                // 每次进入历史签到页：先显示时间门内的缓存，再向前拉最近 20 条（首批 7 条核实后上屏，其余逐条核实）。
+                                // 以登录态为 key：冷启动直接恢复到本页时，登录就绪后同样触发。
+                                LaunchedEffect(loggedIn) { if (loggedIn) rollcall.ensureHistoryLoaded() }
+                                RollcallHistoryPage(
+                                    historyItems = rollcall.historyItems,
+                                    historyLoading = rollcall.historyLoading,
+                                    historyMoreLoading = rollcall.historyMoreLoading,
+                                    historyError = rollcall.historyError,
+                                    historyUpdatedAtMillis = rollcall.historyUpdatedAtMillis,
+                                    loggedIn = loggedIn,
+                                    coordinateStore = radarCoordinateStore,
+                                    onManageCoordinates = { courseId, courseTitle ->
+                                        coordinateTarget = CourseSummary(courseId, courseTitle)
+                                        onModuleEntered(Page.COURSE_LOCATION)
+                                    },
+                                    onRefresh = { rollcall.refreshHistory() },
+                                    show = show,
+                                )
+                            }
                             Page.COURSE_LOCATION -> CourseCoordinatePage(
                                 courses = currentSemesterCoordinateCourses,
                                 initialCourse = currentTermCoordinateTarget,
@@ -648,6 +985,7 @@ internal fun MainScreen(
                                 },
                                 onOpenPlatform = courseware::openSelected,
                                 toastVisible = activeToast.isNotBlank(),
+                                show = show,
                                 downloadProgress = courseware.coursewareDownloadProgress,
                                 coursesLoading = coursesLoading,
                                 coursesRefreshError = coursesRefreshError,
@@ -697,56 +1035,227 @@ internal fun MainScreen(
                                 // 继承上一页的滚动位置（教程滚到底，首页/课表跟着从底部开始）。
                                 // rememberSaveable(saver = ScrollState.Saver)：转屏后保留滚动位置。
                                 val pageScrollState = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+                                val isPrimary = page == Page.HOME || primaryDestinations.any { it.page == page }
+                                if (isPrimary) {
+                                    LaunchedEffect(pageScrollState) {
+                                        snapshotFlow { pageScrollState.value }.collect { offset ->
+                                            headerProgress.floatValue = (offset / 240f).coerceIn(0f, 1f)
+                                        }
+                                    }
+                                }
                                 // 首页滚动状态注册到外层 —— 底栏「首页」键当页再次点击
                                 // 时由 onReselect 滚到底部；离开首页后引用失效也无碍（仅首页用）。
                                 if (page == Page.HOME) {
                                     SideEffect { homeScrollState = pageScrollState }
                                 }
-                                if (page == Page.TUTORIAL) {
-                                    SideEffect { tutorialScrollState = pageScrollState }
+                                // 一级页二段式下拉刷新：一段松手回弹，拉过二段阈值松手才真实刷新。
+                                val pullRefreshing = when (page) {
+                                    Page.HOMEWORK -> homework.loading
+                                    Page.HOME -> rollcall.loading || rollcall.historyLoading ||
+                                        busy == BusyStates.CHECKING_LOGIN_STATE
+                                    Page.MORE -> schedule.loading || courseState.coursesLoading ||
+                                        courseware.batchRefreshing || exam.loading || rollcall.loading ||
+                                        rollcall.historyLoading || homework.loading || scores.loading ||
+                                        scores.ranking.batchRunning
+                                    else -> schedule.loading || courseState.coursesLoading ||
+                                        courseware.batchRefreshing || rollcall.loading || exam.loading ||
+                                        scores.loading || homework.loading
+                                }
+                                val pullState = rememberTwoStagePullRefresh(
+                                    refreshing = pullRefreshing,
+                                    canPull = { pageScrollState.value <= 0 },
+                                ) {
+                                    when (page) {
+                                        Page.HOMEWORK -> homework.refresh()
+                                        Page.MORE -> {
+                                            schedule.refresh()
+                                            onRefreshCourses()
+                                            courseware.refreshAll(courseState.courses)
+                                            exam.refresh()
+                                            rollcall.refresh(showFeedback = false)
+                                            rollcall.refreshHistory()
+                                            homework.refresh()
+                                            scores.refreshScoresAndRanks()
+                                        }
+                                        // 首页下拉只刷新签到（其他模块各有自己的刷新入口）。
+                                        else -> onHomeRefresh()
+                                    }
                                 }
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .then(if (isPrimary) Modifier.twoStagePull(pullState) else Modifier)
                                         .verticalScroll(pageScrollState)
+                                        // 一级页的顶栏留白放在滚动内容里：视口仍从屏幕顶部开始，
+                                        // 内容上滚时才会从 91% 白的顶栏下面穿过。
+                                        .padding(top = if (isPrimary) headerTopInset else 0.dp)
                                         // 滚动视口会裁掉最后一张卡底部溢出的阴影/圆角，
-                                        // 统一补 12dp 底部留白，所有走这个容器的页面一起修好。
-                                        .padding(bottom = 12.dp),
+                                        // 统一补底部留白，所有走这个容器的页面一起修好。
+                                        // 底栏浮在内容之上：留出栏高 + 4dp，最后一张卡才停在栏顶之上，
+                                        // 滚动中又会从栏下穿过（半透明渐变就是为这个准备的）。
+                                        .padding(bottom = PageBottomPadding),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    // 加密 prefs 的读取 + JSON 解析不能放在每次重组里
-                                    // （toast / busy 一变整棵树重组，这里会白解密一遍）。
-                                    // 只在切页、登录态变化或「记住密码」开关变化时重读。
-                                    val savedAccountsForHome = remember(
-                                        page,
-                                        accountTransitionInProgress,
-                                        settings.rememberAccounts,
-                                    ) { settings.savedAccounts() }
+                                    // 刷新情况：同一批一起取的数据合并成一行。课表、课程列表与课件
+                                    // 是同一次登录后连着的三条请求（课表→课程→课件），考试是独立一批，
+                                    // 所以拆成「课表与课件」「考试安排」两行，而不是按功能名硬凑。
+                                    fun refreshStatusGroup(
+                                        key: String,
+                                        currentMillis: Long,
+                                        icon: Int,
+                                        title: String,
+                                        error: String,
+                                        onRefresh: (() -> Unit)?,
+                                        refreshing: Boolean,
+                                        failed: Boolean = false,
+                                    ): RefreshStatusGroup = RefreshStatusGroup(
+                                        icon = icon,
+                                        title = title,
+                                        // 说明行取跨启动保留的最近时间；徽章只看本次登录。
+                                        updatedAtMillis = maxOf(currentMillis, settings.refreshHistoryMillis(key)),
+                                        sessionUpdatedAtMillis = if (currentMillis >= sessionStartMillis) currentMillis else 0L,
+                                        error = error,
+                                        failed = failed,
+                                        onRefresh = onRefresh,
+                                        refreshing = refreshing,
+                                    )
+
+                                    fun refreshStatusGroups(): List<RefreshStatusGroup> = listOf(
+                                        refreshStatusGroup(
+                                            key = "课表与课件",
+                                            currentMillis = maxOf(
+                                                schedule.updatedAtMillis,
+                                                coursesUpdatedAtMillis,
+                                                coursewareUpdatedAtMillis,
+                                            ),
+                                            icon = R.drawable.ic_nav_calendar,
+                                            title = "课表与课件",
+                                            error = schedule.refreshError
+                                                .ifBlank { courseState.coursesRefreshError }
+                                                .ifBlank { courseware.refreshErrors.values.firstOrNull().orEmpty() },
+                                            onRefresh = {
+                                                schedule.refresh()
+                                                onRefreshCourses()
+                                                courseware.refreshAll(courseState.courses)
+                                            },
+                                            refreshing = schedule.loading ||
+                                                courseState.coursesLoading ||
+                                                courseware.batchRefreshing,
+                                            failed = schedule.lastRefreshFailed,
+                                        ),
+                                        refreshStatusGroup(
+                                            key = "考试安排",
+                                            currentMillis = exam.updatedAtMillis,
+                                            icon = R.drawable.ic_nav_calendar,
+                                            title = "考试安排",
+                                            error = exam.refreshError,
+                                            onRefresh = { exam.refresh() },
+                                            refreshing = exam.loading,
+                                        ),
+                                        refreshStatusGroup(
+                                            key = "签到与历史签到",
+                                            currentMillis = maxOf(rollcall.updatedAtMillis, rollcall.historyUpdatedAtMillis),
+                                            icon = R.drawable.ic_nav_check,
+                                            title = "签到与历史签到",
+                                            error = rollcall.refreshError.ifBlank { rollcall.historyError },
+                                            onRefresh = { rollcall.refresh(showFeedback = false); rollcall.refreshHistory() },
+                                            refreshing = rollcall.loading,
+                                        ),
+                                        refreshStatusGroup(
+                                            key = "作业",
+                                            currentMillis = homework.updatedAtMillis,
+                                            icon = R.drawable.ic_nav_folder,
+                                            title = "作业",
+                                            error = homework.error,
+                                            onRefresh = { homework.refresh() },
+                                            refreshing = homework.loading,
+                                        ),
+                                        refreshStatusGroup(
+                                            key = "成绩排名",
+                                            currentMillis = maxOf(scores.updatedAtMillis, scores.ranking.updatedAtMillis),
+                                            icon = R.drawable.ic_nav_scores,
+                                            title = "成绩排名",
+                                            error = scores.refreshError.ifBlank { scores.ranking.batchError },
+                                            // 先刷成绩，再按每档 30 秒间隔逐个范围计算并缓存排名。
+                                            onRefresh = { scores.refreshScoresAndRanks() },
+                                            refreshing = scores.loading || scores.ranking.batchRunning,
+                                        ),
+                                    )
+                                    // 成功时间写进跨启动记录：缓存里已有的旧时间也会补记，
+                                    // 这样下次启动即使还没刷新，说明行也能显示「更新于 …」。
+                                    LaunchedEffect(
+                                        schedule.updatedAtMillis,
+                                        coursesUpdatedAtMillis,
+                                        coursewareUpdatedAtMillis,
+                                        exam.updatedAtMillis,
+                                        rollcall.updatedAtMillis,
+                                        rollcall.historyUpdatedAtMillis,
+                                        homework.updatedAtMillis,
+                                        scores.updatedAtMillis,
+                                        scores.ranking.updatedAtMillis,
+                                    ) {
+                                        settings.recordRefreshHistory(
+                                            "课表与课件",
+                                            maxOf(schedule.updatedAtMillis, coursesUpdatedAtMillis, coursewareUpdatedAtMillis),
+                                        )
+                                        settings.recordRefreshHistory("考试安排", exam.updatedAtMillis)
+                                        settings.recordRefreshHistory(
+                                            "签到与历史签到",
+                                            maxOf(rollcall.updatedAtMillis, rollcall.historyUpdatedAtMillis),
+                                        )
+                                        settings.recordRefreshHistory("作业", homework.updatedAtMillis)
+                                        settings.recordRefreshHistory(
+                                            "成绩排名",
+                                            maxOf(scores.updatedAtMillis, scores.ranking.updatedAtMillis),
+                                        )
+                                    }
+                                    // 清除本机自定义数据：只清手工改动，随后重建桌面卡片。
+                                    fun clearLocalData() {
+                                        workScope.launch {
+                                            clearLocalModifications(activity, exam)
+                                            // 内存里的日程一起清，否则首页还挂着刚删掉的条数。
+                                            customAgendas = emptyList()
+                                            withContext(Dispatchers.Main) { show("已清除本机自定义数据，课表与桌面卡片已更新") }
+                                        }
+                                    }
+                                    // 关于页的 GitHub / Issues 走系统浏览器。
+                                    fun openExternal(url: String) {
+                                        runCatching {
+                                            activity.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                                        }.onFailure { show("没有可用的浏览器打开该链接") }
+                                    }
+                                    if (isPrimary) TwoStagePullIndicator(pullState)
                                     when (page) {
-                                        Page.MORE -> MorePage(notificationSettings, downloadingCount, onSelected = onModuleEntered)
-                                        Page.NOTIFICATION -> NotificationSettingsPreviewPage(
-                                            settings,
-                                            notificationSettings,
-                                            themeMode,
+                                        Page.MORE -> ProfilePage(
+                                            loggedIn = loggedIn,
+                                            accountDetail = if (loggedIn) {
+                                                username.ifBlank { "已登录" }
+                                            } else {
+                                                "点击填写学号密码"
+                                            },
+                                            accountName = username,
+                                            accountTermLabel = accountTermLabel,
+                                            accountWeekLabel = accountWeekLabel,
+                                            onOpenAccountDetail = { onModuleEntered(Page.ACCOUNT) },
+                                            savedAccounts = savedAccountsForHome,
+                                            onSwitchAccountDirect = { account, secret ->
+                                                homeActions.onLogin(account, secret, accountTransitionInProgress, monitor.monitorTransitionId, skipPermissionCheck = true)
+                                            },
+                                            themeMode = themeMode,
                                             onThemeModeChanged = { mode ->
                                                 setThemeMode(mode)
                                                 settings.themeMode = mode
-                                                // 组件颜色是写死在 RemoteViews 里的，改外观后必须主动重投一次，
-                                                // 否则桌面要等下次同步才换肤。
                                                 runCatching { redrawScheduleWidgetsForTheme(activity) }
                                                 show("外观已更新")
                                             },
-                                            // 隐私模式开关。读取即订阅，开关本身写 prefs 兜底重启恢复。
                                             privacyMode = PrivacyModeState.enabled,
+                                            settings = settings,
                                             onPrivacyModeChanged = { enabled ->
                                                 settings.privacyMode = enabled
                                                 PrivacyModeState.set(enabled)
                                                 show(if (enabled) "隐私模式已开启" else "隐私模式已关闭")
                                             },
-                                            onTest = testNotifications,
-                                            // 桌面小组件设置从「策略」整体搬入本页。
-                                            // 总开关（widgetEnabled）已无实际作用，
-                                            // 其回调与 UI 早已摘除，这里不再传 onWidgetToggle。
+                                            refreshGroups = refreshStatusGroups(),
                                             onAddWidget = {
                                                 if (knownPinBlockedOem(activity)) {
                                                     setWidgetGuideOpen(true)
@@ -759,7 +1268,7 @@ internal fun MainScreen(
                                                     }
                                                 } else if (requestScheduleWidget(activity)) {
                                                     show("已请求添加桌面小卡片，请按系统提示确认…")
-                                                    verifyPinAdded { setWidgetGuideOpen(true) }
+                                                    verifyPinAdded { setWidgetPermissionGuideOpen(true) }
                                                 } else {
                                                     setWidgetGuideOpen(true)
                                                 }
@@ -771,18 +1280,111 @@ internal fun MainScreen(
                                                     show("请长按桌面 → 小部件 → 虾大助手Plus，手动添加周课表")
                                                 }
                                             },
+                                            onSelected = onModuleEntered,
+                                            onOpenTutorialSteps = { onModuleEntered(Page.TUTORIAL_STEPS) },
+                                            onOpenTutorialFeatures = { onModuleEntered(Page.TUTORIAL_FEATURES) },
+                                        )
+                                        Page.ABOUT -> AboutPage(
+                                            versionName = currentVersion.first.ifBlank { "1.3" },
+                                            versionCode = currentVersion.second.toInt(),
+                                            onCheckUpdate = { checkForUpdate() },
+                                            onOpenStorage = {
+                                                if (!CoursewareStorage.openFolder(activity)) {
+                                                    show("请在文件管理器里进入：${CoursewareStorage.describe()}")
+                                                }
+                                            },
+                                            onClearLocalData = { clearLocalData() },
+                                            onOpenGithub = { openExternal(GITHUB_PROJECT_URL) },
+                                            onOpenEnvironmentCheck = { onModuleEntered(Page.TUTORIAL_CHECK) },
+                                            onOpenFaq = { onModuleEntered(Page.TUTORIAL_FAQ) },
+                                            onFeedback = { openExternal("$GITHUB_PROJECT_URL/issues") },
+                                        )
+                                        Page.ACCOUNT -> AccountPage(
+                                            username = username,
+                                            password = password,
+                                            loggedIn = loggedIn,
+                                            accountTransitionInProgress = accountTransitionInProgress,
+                                            savedAccounts = savedAccountsForHome,
+                                            rememberAccounts = settings.rememberAccounts,
+                                            onRememberAccountsChanged = { enabled ->
+                                                settings.rememberAccounts = enabled
+                                                show(if (enabled) "已开启记住账号密码（仅本机）" else "已关闭并清除已存账号")
+                                            },
+                                            onUsername = setUsername,
+                                            onPassword = setPassword,
+                                            onLogin = { homeActions.onLogin(
+                                                username,
+                                                password,
+                                                accountTransitionInProgress,
+                                                monitor.monitorTransitionId,
+                                                skipPermissionCheck = savedAccountsForHome.any {
+                                                    it.first == username && it.second == password
+                                                },
+                                            ) },
+                                            onLogout = { homeActions.onLogout(accountTransitionInProgress) },
+                                            onSwitchAccount = { account, secret ->
+                                                homeActions.onLogin(account, secret, accountTransitionInProgress, monitor.monitorTransitionId, skipPermissionCheck = true)
+                                            },
+                                            onRemoveAccount = { account ->
+                                                settings.removeSavedAccount(account)
+                                                savedAccountsRevision++
+                                                show("已移除该账号")
+                                            },
+                                            onAddAccount = { account, secret ->
+                                                settings.addSavedAccount(account, secret)
+                                                savedAccountsRevision++
+                                                show("已保存并正在登录该账号")
+                                            },
+                                            onEditAccount = { old, account, secret ->
+                                                settings.updateSavedAccount(old, account, secret)
+                                                // 改的正是当前登录账号：同步内存凭据，下次登录用新密码。
+                                                if (old == username) {
+                                                    setUsername(account)
+                                                    setPassword(secret)
+                                                }
+                                                savedAccountsRevision++
+                                                show("已更新该账号")
+                                            },
+                                            networkReachable = networkReachable,
+                                        )
+                                        Page.HOMEWORK -> HomeworkPage(
+                                            state = homework,
+                                            loggedIn = loggedIn,
+                                            refreshSeq = homeworkRefreshSeq,
+                                            onOpenProfile = { onModuleEntered(Page.MORE) },
+                                            onOpenCourseware = { onModuleEntered(Page.COURSEWARE) },
+                                            onOpenExam = { courseId, examId ->
+                                                webOpenUrl =
+                                                    "https://lnt.xmu.edu.cn/course/$courseId/exam/$examId/info"
+                                                webOpenSeq += 1
+                                                homeworkRefreshSeq += 1
+                                                onModuleEntered(Page.WEBSITES)
+                                            },
+                                            scheduleEntries = schedule.entries,
+                                        )
+                                        Page.CAMPUS_MAP -> CampusMapPage(
+                                            onOpenCourseLocation = { onModuleEntered(Page.COURSE_LOCATION) },
+                                        )
+                                        Page.REFRESH_STATUS -> RefreshStatusPage(
+                                            groups = refreshStatusGroups(),
+                                        )
+                                        Page.NOTIFICATION -> NotificationSettingsPreviewPage(
+                                            settings,
+                                            notificationSettings,
+                                            onTest = testNotifications,
                                         ) {
                                             // 改为自动保存，不再弹「通知设置已保存」提示。
                                             onNotificationSettingsSaved(it)
                                         }
-                                        Page.EVALUATION -> EvaluationHelperPage(show)
-                                        Page.TUTORIAL -> TutorialPage(
-                                            pageScrollState,
-                                            { onModuleEntered(Page.fromId(it) ?: Page.HOME) },
-                                            onOpenBackgroundSettings,
-                                            requestNotificationPermissionIfNeeded,
-                                            jumpState = tutorialJump,
+                                        Page.TUTORIAL_CHECK -> TutorialCheckPage(
+                                            onRequestNotificationPermission = requestNotificationPermissionIfNeeded,
+                                            onRequestAuditPermission = requestAuditPermission,
                                         )
+                                        Page.TUTORIAL_STEPS -> TutorialStepsPage(
+                                            navigate = { onModuleEntered(Page.fromId(it) ?: Page.HOME) },
+                                        )
+                                        Page.TUTORIAL_FEATURES -> TutorialFeaturesPage()
+                                        Page.TUTORIAL_FAQ -> TutorialFaqPage()
                                         Page.SETTINGS -> StrategyPreviewPage(
                                             settings,
                                             schedule.termCode,
@@ -828,7 +1430,15 @@ internal fun MainScreen(
                                             rollcallSettings = rollcallSettings,
                                             onUsername = setUsername,
                                             onPassword = setPassword,
-                                            onLogin = { homeActions.onLogin(username, password, accountTransitionInProgress, monitor.monitorTransitionId) },
+                                            onLogin = { homeActions.onLogin(
+                                                username,
+                                                password,
+                                                accountTransitionInProgress,
+                                                monitor.monitorTransitionId,
+                                                skipPermissionCheck = savedAccountsForHome.any {
+                                                    it.first == username && it.second == password
+                                                },
+                                            ) },
                                             onLogout = { homeActions.onLogout(accountTransitionInProgress) },
                                             onStartMonitor = { startMonitor() },
                                             onStopMonitor = { homeActions.onStopMonitor(monitor.monitorTransitionInProgress, monitor.monitorTransitionId) },
@@ -841,9 +1451,7 @@ internal fun MainScreen(
                                                 show(if (enabled) "已开启记住账号密码（仅本机）" else "已关闭并清除已存账号")
                                             },
                                             onSwitchAccount = { account, secret ->
-                                                setUsername(account)
-                                                setPassword(secret)
-                                                homeActions.onLogin(account, secret, accountTransitionInProgress, monitor.monitorTransitionId)
+                                                homeActions.onLogin(account, secret, accountTransitionInProgress, monitor.monitorTransitionId, skipPermissionCheck = true)
                                             },
                                             currentRollcalls = rollcall.events,
                                             rollcallLoading = rollcall.loading,
@@ -852,11 +1460,23 @@ internal fun MainScreen(
                                             // 首页两条失败提示接上真实动作 —— 签到重拉列表，
                                             // 监控重新起一次前台服务（等价「重新检测」）。
                                             onRetryRollcall = { rollcall.refresh() },
+                                            onOpenProfile = { onModuleEntered(Page.MORE) },
+                                            accountName = username,
+                                            accountId = username,
+                                            accountWeekLabel = accountWeekLabel,
+                                            onOpenAccountDetail = { onModuleEntered(Page.ACCOUNT) },
+                                            customAgendas = customAgendas,
+                                            onSaveAgenda = ::saveAgenda,
+                                            onDeleteAgenda = ::deleteAgenda,
+                                            onOpenEvalAssistant = {
+                                                evalOpenSeq += 1
+                                                onModuleEntered(Page.WEBSITES)
+                                            },
                                             onRetryMonitor = {
                                                 if (!startMonitor(toastOnStarted = false)) {
-                                                    show("监控没能在当前状态下重启，请先确认已登录")
+                                                    show("签到提醒没能在当前状态下重启，请先确认已登录")
                                                 } else {
-                                                    show("已重新启动监控检测")
+                                                    show("已重新启动签到提醒检测")
                                                 }
                                             },
                                         )
@@ -866,83 +1486,69 @@ internal fun MainScreen(
                         }
                         }
                     }
-                // 底部提示已移到外层 Box 末尾的悬浮覆盖层，此处不再占位。
-                if (!keyboardVisible) AppNavigationBar(
-                    selected = page,
-                    notificationSettings = notificationSettings,
-                    downloadingCount = downloadingCount,
-                    onSelected = onModuleEntered,
-                    moreTapTarget = backTarget,
-                    // 当页（一级页）再次点击底栏键 —— 首页滚到底、课表切视图、签到刷新。
-                    // 二级页时 selected 不等于所点键，走正常导航，不触发这里的动作。
-                    onReselect = { tapped ->
-                        when (tapped) {
-                            // 首页键不再「滚到底」，改为刷新各页面数据（课表/签到/考试/成绩/课件）。
-                            Page.HOME -> onHomeRefresh()
-                            Page.SCHEDULE -> scheduleViewToggle.intValue += 1
-                            Page.ROLLCALL -> {
-                                rollcall.refresh()
-                                rollcall.refreshHistory()
-                            }
-                            // 只有底栏四个一级键会走到这里，「更多」键不触发重选动作。
-                            else -> Unit
-                        }
-                    },
+                // 底栏不在这里了：它改成浮在内容之上的覆盖层（见下面 Column 之后）。
+            }
+
+            // 顶部渐隐遮罩 z=10：非线性洗白长尾，纯 drawBehind 不吃事件；
+            // 放在内容之后、BrandHeader 之前，保证顶栏与浮层始终清晰。
+            if (!fullBleed) {
+                TopFadeScrim(
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    strength = scrimStrength,
                 )
             }
 
-            // 教程页右侧两枚半透明悬浮圆圈 —— 上/下箭头跳相邻模块。
-            // 放在外层 Box（不随内容滚动）；到第一个/最后一个模块时对应箭头变淡且点击无效。
-            // UI 重做为「描边箭头图标 + 半透明圆形 + 细描边」，不再用文字箭头；
-            // 位置从垂直居中改到靠下（底栏上沿之上），不遮正文；提示条出现时再上让一段。
-            if (page == Page.TUTORIAL && !keyboardVisible) {
-                val currentSection = tutorialJump.activeSection
-                val jumpBottom by animateDpAsState(
-                    targetValue = if (activeToast.isNotBlank()) 146.dp else 100.dp,
-                    label = "tutorialJumpBottom",
+            // 顶栏「浮」在内容上：与底栏同一套做法，内容从渐隐板下面滚过，
+            // 半透明才真正可见；放在 Column 之后保证绘制在内容之上。
+            if (!fullBleed) Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth(),
+                // 两侧 13dp 留白下放到 BrandHeader 内部：圆角卡片内缩，
+                // 它背后的渐变板才能铺满屏宽。
+            ) {
+                BrandHeader(
+                    loggedIn = loggedIn,
+                    page = page,
+                    // 课程坐标页大标题固定，不拼课程名（课程在页内由筛选条选择）。
+                    titleOverride = null,
+                    showBack = page != Page.HOME && primaryDestinations.none { it.page == page },
+                    // 返回目标自指时兜底到一级页，与 AppBackNavigation 同口径：
+                    // 否则顶部箭头点了等于没点，用户以为「退不出去」。
+                    onBack = {
+                        onModuleEntered(
+                            if (backTarget == page) {
+                                if (page in toolPages || page in nestedSettingPages) Page.MORE else Page.HOME
+                            } else backTarget,
+                        )
+                    },
+                    // 底栏四页是一级界面，标题不做字母遮蔽。
+                    primaryPage = page == Page.HOME || primaryDestinations.any { it.page == page },
+                    collapse = headerCollapse,
+                    networkReachable = networkReachable,
+                    slideInTitleOnEnter = brandEnteredFromPrimary,
+                    // 账号二级页的徽标移到「校园账号已连接」右侧，由 AccountPage 自己画全状态。
                 )
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 12.dp, bottom = jumpBottom),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+            }
+
+            // 底栏「浮」在内容上：内容可以滚到它下面，半透明渐变才看得出来。
+            // 之前它是 Column 的一个子项，永远占住一条高度，无论多透明都是一块压住的白板。
+            if (!keyboardVisible && page != Page.QR_SCAN && page != Page.ROLLCALL) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(),
                 ) {
-                    listOf(
-                        R.drawable.ic_scroll_up to currentSection - 1,
-                        R.drawable.ic_scroll_down to currentSection + 1,
-                    ).forEach { (icon, target) ->
-                        val enabled = target in 0..3
-                        // 圆内那块不透明八边形是 3dp 投影从 0.88 半透明填充里透出来的。
-                        // 改为不透明填充 + 细描边，彻底取消投影；禁用态用整块 alpha 表达，
-                        // 视觉深浅与原来一致，但圆内不会再出现多边形阴影。
-                        Surface(
-                            onClick = {
-                                if (!enabled) return@Surface
-                                tutorialScrollState?.let { st ->
-                                    val y = tutorialJump.sectionOffsets.getOrNull(target) ?: 0
-                                    workScope.launch { st.animateScrollTo(y.coerceAtLeast(0)) }
-                                }
-                            },
-                            modifier = Modifier
-                                .size(42.dp)
-                                .alpha(if (enabled) 1f else 0.32f),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                            ),
-                        ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(
-                                    painter = painterResource(icon),
-                                    contentDescription = if (target < currentSection) "上一个模块" else "下一个模块",
-                                    tint = themePrimary().copy(alpha = if (enabled) 1f else 0.35f),
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
-                    }
+                    AppNavigationBar(
+                        selected = page,
+                        highlight = navSection,
+                        notificationSettings = notificationSettings,
+                        downloadingCount = downloadingCount,
+                        onSelected = onModuleEntered,
+                        homeworkDueCount = homework.openCount,
+                        // 圆钮左侧 = 「-1 屏」网站入口；站内时它自己显示选中态。
+                        onOpenWebSites = { onModuleEntered(Page.WEBSITES) },
+                    )
                 }
             }
 
@@ -965,7 +1571,7 @@ internal fun MainScreen(
                 // Settings.ACTION_HOME_SETTINGS 在这些机型上只会打开「选择默认桌面应用」选择器，
                 // 反而把用户带偏。因此 ColorOS 上不跳，只给清晰的手动步骤。
                 val isColorOS = knownPinBlockedOem(activity)
-                AlertDialog(
+                AppDialog(
                     onDismissRequest = { setWidgetGuideOpen(false) },
                     confirmButton = {
                         if (isColorOS) {
@@ -1009,7 +1615,7 @@ internal fun MainScreen(
             }
 
             if (widgetPermissionGuideOpen) {
-                AlertDialog(
+                AppDialog(
                     onDismissRequest = { setWidgetPermissionGuideOpen(false) },
                     confirmButton = {
                         TextButton(onClick = {
@@ -1038,6 +1644,21 @@ internal fun MainScreen(
                             stringResource(R.string.widget_permission_guide_body),
                         )
                     },
+                )
+            }
+
+            if (updateSheetOpen) {
+                UpdateSheet(
+                    currentVersion = currentVersion,
+                    state = updateState,
+                    autoCheckUpdate = autoCheckUpdate,
+                    onAutoCheckUpdateChanged = { enabled -> setAutoCheckUpdate(enabled) },
+                    onCheck = { checkForUpdate() },
+                    onDownload = {
+                        (updateState as? UpdateUiState.Available)?.let { startUpdateDownload(it.info) }
+                    },
+                    onInstall = { installUpdate() },
+                    onDismiss = { updateSheetOpen = false },
                 )
             }
         }

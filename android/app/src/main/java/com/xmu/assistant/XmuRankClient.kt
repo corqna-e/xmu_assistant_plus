@@ -185,10 +185,10 @@ internal class XmuRankClient(
 
     fun certificate(id: String): ByteArray {
         val encoded = URLEncoder.encode(id, "UTF-8")
-        // 参数沿用一直在用的组合，不做推测性改动：
-        // 至今的版本能稳定从证明正文里读出 GPA 名次，说明 SFXYPM=1 时服务端会把
+        // 参数沿用 v1.6.x 起一直在用的组合，不做推测性改动：
+        // v1 至今的版本能稳定从证明正文里读出 GPA 名次，说明 SFXYPM=1 时服务端会把
         // 「GPA 与专业排名」整段写进证明；取 0 时该段整段消失（正文只剩计算方法）。
-        // 曾按第三方复刻工程把参数改成 type=1&DYNR=2&SFXYPM=0，实测导出件
+        // v140 曾按第三方复刻工程把参数改成 type=1&DYNR=2&SFXYPM=0，实测导出件
         // 有个人信息但没有任何 GPA 数值，已回退。
         val bytes = request("/jwapp/sys/jdfpm/api/jdjs/printZm.do?wid=$encoded&type=0&DYNR=0&SFXYPM=1", null).bytes
         check(bytes.size >= 5 && bytes.copyOfRange(0, 5).contentEquals("%PDF-".toByteArray())) {

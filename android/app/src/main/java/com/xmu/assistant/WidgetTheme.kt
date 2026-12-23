@@ -87,6 +87,12 @@ internal data class WidgetPalette(
     val examBlockBar: Int,
     /**考试文字与竖条的颜色（暗红），与 App 内考试块一致。 */
     val examInk: Int,
+    /**作业截止行的竖条（accent）与文字（onFill）色，与 App 内 homeworkAccent / homeworkOnFill 同值。 */
+    val homeworkBar: Int,
+    val homeworkInk: Int,
+    /**自定义日程行的竖条与文字色，与 App 内 agendaAccent / agendaOnFill 同值。 */
+    val agendaBar: Int,
+    val agendaInk: Int,
     /**组件内课程详情覆盖层里那张卡片的底（圆角实色，与桌面卡片区分开）。 */
     val detailCard: Int,
 )
@@ -111,6 +117,10 @@ internal fun widgetPalette(context: Context, dark: Boolean = widgetDark(context)
             examBlockFill = R.drawable.week_block_fill_exam_dark,
             examBlockBar = R.drawable.week_block_bar_exam_dark,
             examInk = context.getColor(R.color.widget_dark_exam_ink),
+            homeworkBar = context.getColor(R.color.widget_dark_homework_bar),
+            homeworkInk = context.getColor(R.color.widget_dark_homework_ink),
+            agendaBar = context.getColor(R.color.widget_dark_agenda_bar),
+            agendaInk = context.getColor(R.color.widget_dark_agenda_ink),
         )
     } else {
         WidgetPalette(
@@ -131,5 +141,9 @@ internal fun widgetPalette(context: Context, dark: Boolean = widgetDark(context)
             examBlockFill = R.drawable.week_block_fill_exam,
             examBlockBar = R.drawable.week_block_bar_exam,
             examInk = context.getColor(R.color.widget_light_exam_ink),
+            homeworkBar = context.getColor(R.color.widget_light_homework_bar),
+            homeworkInk = context.getColor(R.color.widget_light_homework_ink),
+            agendaBar = context.getColor(R.color.widget_light_agenda_bar),
+            agendaInk = context.getColor(R.color.widget_light_agenda_ink),
         )
     }

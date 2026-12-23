@@ -40,6 +40,8 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 ?.withExams(exams, customExams)
             // 总开关已删除，桌面小卡片恒可用（历史镜像里残留的 false 不再生效）。
             val enabled = true
+            // 作业截止与自定义日程：与今日课程一起排进卡片，数据直接读 filesDir 下的明文缓存。
+            val extras = runCatching { widgetExtrasFor(context, today) }.getOrDefault(emptyList())
             // Load the summary once, then reuse RemoteViews for widgets with the same dimensions.
             val viewsBySize = mutableMapOf<Pair<Int, Int>, RemoteViews>()
             // 不再有组件内详情覆盖层，渲染时不传 detail。
@@ -47,7 +49,7 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 runCatching {
                     buildScheduleWidgetViews(
                         context, snapshot, enabled, height,
-                        widthDp = width, tomorrow = tomorrow,
+                        widthDp = width, tomorrow = tomorrow, extras = extras,
                     )
                 }
                     .getOrElse {

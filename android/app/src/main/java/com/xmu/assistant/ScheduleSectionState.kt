@@ -75,6 +75,10 @@ internal class ScheduleSectionState(
     var refreshError by mutableStateOf("")
         private set
 
+    /** 本次会话最近一次课表抓取是否失败；含刻意静默的「教务登录在途」，供刷新情况徽章如实显示失败。 */
+    var lastRefreshFailed by mutableStateOf(false)
+        private set
+
     /** 强制刷新课表。登录/恢复在途时禁止并发刷新：课表刷新内部可能触发 academic CAS
      *续登（ensureScheduleSession），与 TronClass 手动登录并发会打两个身份域。 */
     fun refresh(alreadyRetriedAfterRecovery: Boolean = false): Boolean {
@@ -90,6 +94,7 @@ internal class ScheduleSectionState(
         if (!requestGate.tryStart("schedule")) return false
         loading = true
         refreshError = ""
+        lastRefreshFailed = false
         val accountUsername = username()
         val accountPassword = password()
         val session = sessionEpoch.snapshot(sessionOwner, cookieHeader())
@@ -142,6 +147,7 @@ internal class ScheduleSectionState(
                     entries = newEntries
                     updatedAtMillis = updatedAt
                     refreshError = ""
+                    lastRefreshFailed = false
                     // 进程级快照同步最新网络数据：转屏（Activity 重建）复用，
                     // 避免回退到磁盘旧缓存
                     updateProcessScheduleSnapshot(snapshot)
@@ -160,6 +166,7 @@ internal class ScheduleSectionState(
                     show("课表已更新")
                 }
                 result.onFailure { error ->
+                    lastRefreshFailed = true
                     if (error is AcademicLoginInProgressException) {
                         // 其他模块正在登录教务：课表本次作废但会话没问题，
                         // 静默等下次刷新（绝不弹「教务登录已过期」误导用户改密码）。
@@ -317,18 +324,29 @@ internal class ScheduleSectionState(
         loading = false
     }
 
-    /** 登出/换号清理：清内存状态并清进程级快照（持久化由调用方一并清理，与拆分前一致）。 */
+    /**
+     * 登出/换号清理：只清课表明文与动态数据，保留反推日历和学期码。
+     *
+     * v332 只保住了磁盘快照里的 inferredCalendars，却在这里把内存 cache/termCode 整个清空，
+     * 账号卡周次取自内存 schedule.cache，于是退出后到新账号刷新前一直显示「周次未知」。
+     * 保留 termCode 也用于学期文案；新账号登录成功后由刷新结果整体覆盖。
+     */
     fun clearAll() {
         stateGeneration += 1
         // 旧 Activity 的阻塞文件写入不会因 scope 取消立即退出；先等它完成再由调用方删文件。
         persistenceGate.invalidateAndWait()
-        cache = XmuScheduleSnapshot()
+        val kept = XmuScheduleSnapshot(
+            termCode = termCode,
+            inferredCalendars = HashMap(cache.inferredCalendars),
+        )
+        cache = kept
         entries = emptyList()
-        termCode = ""
+        // termCode 保留：周次/学期文案在退出后、新账号数据到位前继续显示上一账号的基准。
         updatedAtMillis = 0L
         loading = false
         refreshError = ""
-        updateProcessScheduleSnapshot(null)
+        lastRefreshFailed = false
+        updateProcessScheduleSnapshot(kept)
     }
 
     companion object {

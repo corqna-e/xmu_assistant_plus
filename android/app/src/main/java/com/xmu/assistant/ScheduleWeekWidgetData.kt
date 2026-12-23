@@ -31,7 +31,7 @@ internal object ScheduleWeekWidgetData {
     /**用户正在查看的周次；0 = 跟随当前周。 */
     private const val KEY_VIEW_WEEK = "view_week"
     /**
-     * 同步时算出的「当前教学周」。
+     * v57.1：同步时算出的「当前教学周」。
      * 之前靠 mondayEpochDay 与今天所在周一比对反推当前周，学期日历有偏差时会整体匹配不上，
      * 兜底落到「最后一周」，桌面小卡片因此变空白。改为同步时直接落库。
      */

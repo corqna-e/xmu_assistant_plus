@@ -307,7 +307,7 @@ class XmuScoreAutoQueryClient internal constructor(
         }
         try {
             // 登录冷却（进程级）：服务端限流（登录页异常/登录失败）后短时间内不再尝试登录，
-            // 避免限流窗口内反复打 CAS 登录延长风控（此前体检：403 循环 bug 曾导致
+            // 避免限流窗口内反复打 CAS 登录延长风控（2026-08-17 体检：403 循环 bug 曾导致
             // 同账号短时间 20+ 次登录被 ids 限流，登录页不再返回表单）。
             // 时间源用 System.nanoTime()：单调时钟（用户改系统时间无法绕过冷却，
             // 且 JVM 单测可用——SystemClock 在 JVM 抛 not mocked）。

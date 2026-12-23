@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -44,19 +45,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.core.os.CancellationSignal
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private val radarZones = listOf("主楼群", "西部片区", "医学与生命", "东部科研", "公共教学", "北部科研")
 
 private data class CapturedRadarPlace(val latitude: Double, val longitude: Double, val accuracyMeters: Float?)
 
@@ -135,10 +136,13 @@ internal fun CourseCoordinatePage(
     val places = remember(store, selectedCourseId, selectedCourseTitle, revision) {
         store.placesFor(selectedCourseId, selectedCourseTitle)
     }
+    // 校园地图第一版落在签到位置内（草案拍板：不做独立入口、不进工具区）。
+    // 只读浏览本课程已保存的地点，点标记即设为首选 —— 与列表里的单选同一语义。
+    var mapOpen by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = PageBottomPadding),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         if (availableCourses.size > 1) {
@@ -161,21 +165,23 @@ internal fun CourseCoordinatePage(
                 }
             }
         }
+        // 地图常驻显示：没保存地点时也给一张校区底图，否则新人进这一页看不到任何地图。
         item {
-            PreviewCard(soft = true) {
-                PreviewListRow(
-                    icon = R.drawable.ic_nav_location,
-                    title = "自动签到会使用首选地点",
-                    subtitle = "该课程可保存任意数量的地点，保留数量由用户决定。",
-                    trailing = {},
-                )
-            }
+            CampusMapCard(
+                places = places,
+                onExpand = { mapOpen = true },
+                onPick = { place ->
+                    store.setPreferred(place.id)
+                    revision++
+                    show("已将「${place.name}」设为首选地点")
+                },
+            )
         }
         item { PreviewSectionHeader("已保存地点", "${places.size} 个") }
         if (selectedCourse == null) {
             item { EmptyState("本学期暂无课程", "刷新课表与课程后，即可为本学期课程保存常用地点。") }
         } else if (places.isEmpty()) {
-            item { EmptyState("暂无地点", "可从翔安校区地点中选择，也可以在教室现场采点。") }
+            item { EmptyState("暂无地点", "可从校园地点目录中选择四校区楼宇，也可以在教室现场采点。") }
         } else {
             item {
                 PreviewCard {
@@ -213,6 +219,107 @@ internal fun CourseCoordinatePage(
             }
         }
     }
+
+    if (mapOpen) {
+        val center = places.firstOrNull { it.preferred } ?: places.firstOrNull()
+        TileMapPickerDialog(
+            initialLatitude = center?.latitude,
+            initialLongitude = center?.longitude,
+            onPicked = { _, _ -> },
+            onDismiss = { mapOpen = false },
+            markers = places.map {
+                TileMapMarker(
+                    id = it.id,
+                    latitude = it.latitude,
+                    longitude = it.longitude,
+                    title = it.name,
+                    preferred = it.preferred,
+                )
+            },
+            onMarkerTap = { marker ->
+                mapOpen = false
+                store.setPreferred(marker.id)
+                revision++
+                show("已将「${marker.title}」设为首选地点")
+            },
+            title = "校园地图",
+            subtitle = "本课程已保存地点 · 点标记设为首选",
+        )
+    }
+}
+
+/**
+ * 课程坐标页的常驻地图卡。
+ * 没保存地点时也给一张校区底图 —— 否则新用户进这一页完全看不到地图。
+ * 点标记直接设首选，与列表里的单选同一语义；「全图」进只读对话框。
+ */
+@Composable
+private fun CampusMapCard(
+    places: List<RadarCoordinate>,
+    onExpand: () -> Unit,
+    onPick: (RadarCoordinate) -> Unit,
+) {
+    val markers = places.map {
+        TileMapMarker(
+            id = it.id,
+            latitude = it.latitude,
+            longitude = it.longitude,
+            title = it.name,
+            preferred = it.preferred,
+        )
+    }
+    val center = places.firstOrNull { it.preferred } ?: places.firstOrNull()
+    PreviewCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                PrivacyText("首选地点", fontWeight = FontWeight.Bold)
+                PrivacyText(
+                    when {
+                        center == null -> "尚未保存地点，默认显示校区中心"
+                        else -> "当前显示：${center.name} · 点标记设为首选"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onExpand) { PrivacyText("全图") }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(190.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(themePrimarySoft()),
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    TileMapView(ctx).apply {
+                        setCenter(
+                            center?.latitude ?: TILE_DEFAULT_LAT,
+                            center?.longitude ?: TILE_DEFAULT_LNG,
+                            16,
+                        )
+                        this.markers = markers
+                        onMarkerTap = { marker -> places.firstOrNull { it.id == marker.id }?.let(onPick) }
+                    }
+                },
+                update = { view ->
+                    // 首选变更或首次拿到地点后，地图重新对准首选坐标。
+                    view.setCenter(
+                        center?.latitude ?: TILE_DEFAULT_LAT,
+                        center?.longitude ?: TILE_DEFAULT_LNG,
+                        16,
+                    )
+                    view.markers = markers
+                    view.onMarkerTap = { marker -> places.firstOrNull { it.id == marker.id }?.let(onPick) }
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -248,136 +355,125 @@ internal fun AddRadarPlacePage(
     onCapture: () -> Unit,
 ) {
     val context = LocalContext.current
-    val presets = remember(context) { loadXiangAnRadarPresets(context) }
+    // 校园地点目录（四校区 214 栋，来自校园地图公开接口），取代原先只覆盖翔安的手工预存表。
+    val campusPlaces = remember(context) { loadCampusPlaces(context) }
     val availableCourses = remember(courses, initialCourse) { courseChoices(courses, initialCourse) }
     val selectedCourse = selectedCourse(availableCourses, initialCourse)
-    var zone by rememberSaveable { mutableStateOf(radarZones.first()) }
-    var selectedPresetId by rememberSaveable { mutableStateOf("") }
-    // 预存地点默认折叠——常来的地点用户自己记坐标，列表太占屏。
-    var presetsExpanded by rememberSaveable { mutableStateOf(false) }
-    var customMode by rememberSaveable { mutableStateOf(false) }
+    var campusPickerOpen by rememberSaveable { mutableStateOf(false) }
+    var campusPlaceId by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }
     var latitude by rememberSaveable { mutableStateOf("") }
     var longitude by rememberSaveable { mutableStateOf("") }
-    // 地图选点对话框开关（选完自动切到自定义模式并回填经纬度）。
+    // 地图选点对话框开关（选完自动回填经纬度，名称仍需自己填）。
     var mapPickerOpen by rememberSaveable { mutableStateOf(false) }
-    val preset = presets.firstOrNull { it.id == selectedPresetId }
-    val lat = if (customMode) latitude.toDoubleOrNull() else preset?.latitude
-    val lon = if (customMode) longitude.toDoubleOrNull() else preset?.longitude
-    val placeName = if (customMode) name.trim() else preset?.name.orEmpty()
+    val lat = latitude.toDoubleOrNull()
+    val lon = longitude.toDoubleOrNull()
+    val placeName = name.trim()
     val valid = selectedCourse != null && placeName.isNotBlank() && lat != null && lat in -90.0..90.0 && lon != null && lon in -180.0..180.0
+    val campusPlace = campusPlaces.firstOrNull { it.id == campusPlaceId }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = PageBottomPadding),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         item {
-            PreviewCard {
-                // 默认折叠，点标题行展开/收起；收起时带一行当前选中结果，不用展开也知道选了谁。
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { presetsExpanded = !presetsExpanded }
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.weight(1f)) {
-                        PreviewSectionHeader("从预存地点选择", "翔安校区")
-                    }
+            // 主入口：官方校园地图的楼宇目录。搜到楼名 → 经纬度、名称一起填好，不用手抄。
+            PreviewCard(onClick = { campusPickerOpen = true }) {
+                PreviewListRow(
+                    icon = R.drawable.ic_nav_location,
+                    title = "从校园地点选择",
+                    subtitle = if (campusPlaces.isEmpty()) "校园地点目录加载失败，可用下面的方式填写"
+                    else "思明 · 翔安 · 漳州 · 马来西亚 ${campusPlaces.size} 栋，可搜索或在地图上看",
+                    trailing = { PrivacyText("›", style = MaterialTheme.typography.headlineSmall) },
+                )
+                if (campusPlace != null) {
                     PrivacyText(
-                        if (presetsExpanded) "▾" else "›",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (!presetsExpanded) {
-                    PrivacyText(
-                        if (!customMode && preset != null) "已选：${preset.name}" else "点击展开，从预存地点中选择。",
+                        "已选：${campusPlace.name}（${campusPlace.campus}）",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (presetsExpanded) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    radarZones.forEach { item ->
-                        FilterChip(selected = zone == item, onClick = { zone = item }, label = { PrivacyText(item) })
-                    }
-                }
-                val zonePresets = presets.filter { it.zone == zone }
-                zonePresets.forEachIndexed { index, item ->
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                customMode = false
-                                selectedPresetId = item.id
-                            }.padding(vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                PrivacyText(item.name, fontWeight = FontWeight.Bold)
-                                PrivacyText(
-                                    String.format(Locale.US, "%.6f, %.6f · %s", item.latitude, item.longitude, RADAR_COORDINATE_SYSTEM),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            RadioButton(selected = !customMode && selectedPresetId == item.id, onClick = {
-                                customMode = false
-                                selectedPresetId = item.id
-                            })
-                        }
-                        if (index < zonePresets.lastIndex) Spacer(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                    }
-                }
-                }
             }
         }
         item {
-            PreviewCard(onClick = { customMode = true; selectedPresetId = "" }) {
+            PreviewCard {
                 PreviewListRow(
                     icon = R.drawable.ic_nav_settings,
-                    title = "自定义坐标",
-                    subtitle = "直接填写地点名称、纬度和经度",
-                    trailing = { PrivacyText("›", style = MaterialTheme.typography.headlineSmall) },
+                    title = "地点名称与坐标",
+                    subtitle = "从目录选择后自动填入，也可直接修改",
+                    trailing = {},
                 )
-                if (customMode) {
-                    OutlinedTextField(name, { name = it }, label = { PrivacyText("地点名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(latitude, { latitude = it }, label = { PrivacyText("纬度") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                        OutlinedTextField(longitude, { longitude = it }, label = { PrivacyText("经度") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                    }
+                OutlinedTextField(name, { name = it; campusPlaceId = "" }, label = { PrivacyText("地点名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        latitude,
+                        { latitude = it; campusPlaceId = "" },
+                        label = { PrivacyText("纬度") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        longitude,
+                        { longitude = it; campusPlaceId = "" },
+                        label = { PrivacyText("经度") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
         item {
-            // 地图选点。只渲染底图并取中心坐标，不调用搜索/逆地理编码等计次接口。
-            // 公开栅格瓦片不需要任何 Key，「未配置 Key」的分支与填写框一并删除。
-            PreviewCard(
-                onClick = {
-                    // 限额只在后台生效，界面不展示剩余次数/上限；
-                    // 超限时给一句中性提示，不暴露额度信息。
-                    if (!MapUsageGuard.tryConsume(context)) {
-                        show("地图服务暂时不可用，请稍后再试")
-                    } else {
-                        mapPickerOpen = true
+            // 地图选点与现场坐标左右各半同一行，去掉图标只留标题。
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    onClick = {
+                        // 限额只在后台生效，界面不展示剩余次数/上限；
+                        // 超限时给一句中性提示，不暴露额度信息。
+                        if (!MapUsageGuard.tryConsume(context)) {
+                            show("地图服务暂时不可用，请稍后再试")
+                        } else {
+                            mapPickerOpen = true
+                        }
+                    },
+                    shape = AppCardShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = AppCardElevation,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(
+                        Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        PrivacyText("地图选点", fontWeight = FontWeight.Bold)
+                        PrivacyText(
+                            "拖动地图对准地点，自动填入经纬度",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                },
-            ) {
-                PreviewListRow(
-                    icon = R.drawable.ic_nav_location,
-                    title = "在地图上选点",
-                    subtitle = "拖动地图对准地点，自动填入经纬度",
-                    trailing = { PrivacyText("›", style = MaterialTheme.typography.headlineSmall) },
-                )
-            }
-        }
-        item {
-            PreviewCard(onClick = onCapture) {
-                PreviewListRow(R.drawable.ic_nav_location, "到现场获取坐标", "立即定位并保存，无需等到签到时。")
+                }
+                Surface(
+                    onClick = onCapture,
+                    shape = AppCardShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = AppCardElevation,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(
+                        Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        PrivacyText("现场坐标", fontWeight = FontWeight.Bold)
+                        PrivacyText(
+                            "立即定位并保存，无需等到签到时",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
         item {
@@ -390,7 +486,7 @@ internal fun AddRadarPlacePage(
                         name = placeName,
                         latitude = lat!!,
                         longitude = lon!!,
-                        source = if (customMode) "custom" else "preset:${preset!!.id}",
+                        source = if (campusPlace != null) "campus:${campusPlace.id}" else "custom",
                         makePreferred = true,
                     )
                     show("地点已保存并设为首选")
@@ -402,13 +498,26 @@ internal fun AddRadarPlacePage(
         }
     }
 
+    if (campusPickerOpen) {
+        CampusPlacePickerDialog(
+            onPicked = { picked ->
+                campusPlaceId = picked.id
+                name = picked.name
+                latitude = String.format(Locale.US, "%.6f", picked.latitude)
+                longitude = String.format(Locale.US, "%.6f", picked.longitude)
+                campusPickerOpen = false
+                show("已填入「${picked.name}」的坐标")
+            },
+            onDismiss = { campusPickerOpen = false },
+        )
+    }
+
     if (mapPickerOpen) {
         MapPickerDialog(
             initialLatitude = latitude.toDoubleOrNull(),
             initialLongitude = longitude.toDoubleOrNull(),
             onPicked = { pickedLat, pickedLng ->
-                customMode = true
-                selectedPresetId = ""
+                campusPlaceId = ""
                 latitude = String.format(Locale.US, "%.6f", pickedLat)
                 longitude = String.format(Locale.US, "%.6f", pickedLng)
                 mapPickerOpen = false
@@ -539,7 +648,7 @@ internal fun OnsiteRadarCapturePage(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = PageBottomPadding),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         item {

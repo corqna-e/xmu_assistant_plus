@@ -37,7 +37,7 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <!-- 左上角标题「 周课表」（前导空格）。左右两块严格等宽 70dp，
+        <!-- 左上角标题「 周课表」（前导空格）。v78：左右两块严格等宽 70dp，
              中间 weight=1 且 gravity=center，使「第N周」居中于整张卡片。 -->
         <TextView
             android:id="@+id/week_nav_title_left"
@@ -383,7 +383,7 @@
             android:layout_height="match_parent"
             android:orientation="horizontal">
 
-            <!-- 左侧节次列：每格「节号 + 起始时间」两行。
+            <!-- 左侧节次列：每格「节号 + 起始时间」两行（v76 恢复）。
                  11 格 height=0dp + weight=1，与右侧 7 列的空格子逐行对齐。 -->
             <LinearLayout
                 android:layout_width="28dp"

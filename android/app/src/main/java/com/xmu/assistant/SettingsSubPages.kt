@@ -208,8 +208,11 @@ internal fun ManualWeekPage(
     var manualMode by rememberSaveable { mutableStateOf(currentManualWeek > 0) }
     var pickedWeek by rememberSaveable { mutableStateOf(if (currentManualWeek > 0) currentManualWeek else (autoWeek ?: 1)) }
 
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        // 可滚动内容区：确定/取消固定在页面底部
+    Column(
+        Modifier.fillMaxSize().padding(bottom = PageBottomPadding),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        // 可滚动内容区：确定/取消固定在页面底部（底栏浮层上方）
         Column(
             modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(9.dp),

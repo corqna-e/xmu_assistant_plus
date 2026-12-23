@@ -24,15 +24,6 @@ internal data class RadarCoordinate(
     val createdAtMillis: Long = System.currentTimeMillis(),
 )
 
-internal data class RadarPreset(
-    val id: String,
-    val name: String,
-    val zone: String,
-    val latitude: Double,
-    val longitude: Double,
-    val confidence: String,
-)
-
 /**
  * Persistent, account-independent per-course radar locations (kept on logout).
  * A course may own any number of locations; exactly one is preferred.
@@ -194,26 +185,6 @@ internal class RadarCoordinateStore(context: Context) {
         const val KEY_LOCATIONS = "course_locations_v1"
     }
 }
-
-internal fun loadXiangAnRadarPresets(context: Context): List<RadarPreset> = runCatching {
-    val raw = context.assets.open("xiang_an_coordinates_gcj02.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
-    val rows = JSONObject(raw).getJSONArray("locations")
-    buildList {
-        for (index in 0 until rows.length()) {
-            val row = rows.getJSONObject(index)
-            add(
-                RadarPreset(
-                    id = row.getString("id"),
-                    name = row.getString("name"),
-                    zone = row.getString("zone"),
-                    latitude = row.getDouble("latitude"),
-                    longitude = row.getDouble("longitude"),
-                    confidence = row.optRealString("confidence"),
-                ),
-            )
-        }
-    }
-}.getOrDefault(emptyList())
 
 internal fun normalizeCourseTitle(value: String): String = value
     .trim()

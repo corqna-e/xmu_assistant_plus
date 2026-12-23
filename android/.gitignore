@@ -30,6 +30,3 @@ app/src/test/resources/*.tmp
 # v112：发布签名不进仓库。口令在 local.properties 的 xmu.release.* 四项，
 # 该口令文件本身也已被忽略。
 /keystore/release.keystore
-
-# 本地 SDK jar（含已移除的第三方 SDK 残留）不入库
-app/libs/

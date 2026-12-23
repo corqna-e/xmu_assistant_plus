@@ -2,6 +2,7 @@ package com.xmu.assistant
 
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -171,19 +172,34 @@ data class XmuAcademicWeek(
  * 覆盖当前在校生可能遇到的学期；未知学期由调用方用反推兜底。
  */
 private val XMU_CALENDARS: Map<String, XmuAcademicCalendar> = buildMap {
-    // 2023-2024 学年
-    put("20231", XmuAcademicCalendar("20231", "2023—2024学年", "第一学期", LocalDate.of(2023, 9, 11), LocalDate.of(2024, 1, 13), 18))
-    put("20232", XmuAcademicCalendar("20232", "2023—2024学年", "第二学期", LocalDate.of(2024, 2, 26), LocalDate.of(2024, 6, 22), 17))
-    // 2024-2025 学年
-    put("20241", XmuAcademicCalendar("20241", "2024—2025学年", "第一学期", LocalDate.of(2024, 9, 2), LocalDate.of(2025, 1, 11), 19))
-    put("20242", XmuAcademicCalendar("20242", "2024—2025学年", "第二学期", LocalDate.of(2025, 2, 17), LocalDate.of(2025, 6, 21), 18))
-    // 2025-2026 学年
-    put("20251", XmuAcademicCalendar("20251", "2025—2026学年", "第一学期", LocalDate.of(2025, 9, 1), LocalDate.of(2026, 1, 10), 19))
-    put("20252", XmuAcademicCalendar("20252", "2025—2026学年", "第二学期", LocalDate.of(2026, 3, 2), LocalDate.of(2026, 6, 27), 17))
-    // 2026-2027 学年
-    put("20261", XmuAcademicCalendar("20261", "2026—2027学年", "第一学期", LocalDate.of(2026, 9, 7), LocalDate.of(2027, 1, 9), 18))
-    put("20262", XmuAcademicCalendar("20262", "2026—2027学年", "第二学期", LocalDate.of(2027, 2, 15), LocalDate.of(2027, 6, 12), 17))
+    fun add(code: String, year: String, semester: String, start: LocalDate, end: LocalDate) {
+        val weeks = (ChronoUnit.DAYS.between(start, end) / 7L).toInt() + 1
+        put(code, XmuAcademicCalendar(code, year, semester, start, end, weeks))
+    }
+    // 2022-2023 学年起全量对齐 xmu-hub 校历表（dblab 校历转载）；小学期（）不参与时间门。
+    add("20221", "2022—2023学年", "第一学期", LocalDate.of(2022, 9, 12), LocalDate.of(2023, 1, 14))
+    add("20222", "2022—2023学年", "第二学期", LocalDate.of(2023, 2, 13), LocalDate.of(2023, 6, 17))
+    add("20223", "2022—2023学年", "夏季学期", LocalDate.of(2023, 6, 19), LocalDate.of(2023, 7, 22))
+    add("20231", "2023—2024学年", "第一学期", LocalDate.of(2023, 9, 11), LocalDate.of(2024, 1, 13))
+    add("20232", "2023—2024学年", "第二学期", LocalDate.of(2024, 2, 26), LocalDate.of(2024, 6, 22))
+    add("20233", "2023—2024学年", "夏季学期", LocalDate.of(2024, 6, 24), LocalDate.of(2024, 7, 20))
+    add("20241", "2024—2025学年", "第一学期", LocalDate.of(2024, 9, 2), LocalDate.of(2025, 1, 11))
+    add("20242", "2024—2025学年", "第二学期", LocalDate.of(2025, 2, 17), LocalDate.of(2025, 6, 21))
+    add("20243", "2024—2025学年", "夏季学期", LocalDate.of(2025, 6, 23), LocalDate.of(2025, 7, 12))
+    add("20251", "2025—2026学年", "第一学期", LocalDate.of(2025, 9, 1), LocalDate.of(2026, 1, 10))
+    add("20252", "2025—2026学年", "第二学期", LocalDate.of(2026, 3, 2), LocalDate.of(2026, 6, 27))
+    add("20253", "2025—2026学年", "夏季学期", LocalDate.of(2026, 6, 29), LocalDate.of(2026, 7, 18))
+    add("20261", "2026—2027学年", "第一学期", LocalDate.of(2026, 9, 7), LocalDate.of(2027, 1, 9))
+    add("20262", "2026—2027学年", "第二学期", LocalDate.of(2027, 2, 15), LocalDate.of(2027, 6, 12))
+    add("20263", "2026—2027学年", "夏季学期", LocalDate.of(2027, 6, 14), LocalDate.of(2027, 7, 3))
 }
+
+/** 全部已知校历（按开学日升序），供主页校历模块与时间门使用。 */
+fun xmuKnownAcademicCalendars(): List<XmuAcademicCalendar> =
+    XMU_CALENDARS.values.sortedBy { it.startDate }
+
+/** 夏季小学期不单独记为一个学期（不参与「最近一次开学」时间门）。 */
+fun xmuIsSummerTerm(termCode: String): Boolean = termCode.endsWith("3")
 
 /**
  * 已知学期直接查官方校历表；未知学期返回 null，由调用方反推兜底
@@ -191,6 +207,29 @@ private val XMU_CALENDARS: Map<String, XmuAcademicCalendar> = buildMap {
  */
 fun xmuAcademicCalendarForTerm(termCode: String): XmuAcademicCalendar? =
     XMU_CALENDARS[termCode]
+
+/**
+ * 历史签到 / 已逾期作业的时间门：今天以前最近一次开学的零点。
+ *
+ * 覆盖校历表与课表缓存里的反推日历；例外：夏季小学期不单独记为一个学期，
+ * 因此 `...3` 学期的开学日不抬高时间门（小学期期间仍以春季开学日为准）。
+ * 找不到返回 0（不设门）。
+ */
+fun xmuHistoryCutoffMillis(
+    snapshot: XmuScheduleSnapshot?,
+    today: LocalDate = LocalDate.now(),
+): Long {
+    val calendars = ArrayList<XmuAcademicCalendar>()
+    calendars.addAll(XMU_CALENDARS.values)
+    snapshot?.inferredCalendars?.values?.let { calendars.addAll(it) }
+    snapshot?.termCode?.takeIf { it.isNotBlank() }?.let { code ->
+        xmuAcademicCalendarForTerm(code)?.let { calendars.add(it) }
+    }
+    val latest = calendars
+        .filter { !xmuIsSummerTerm(it.termCode) && !it.startDate.isAfter(today) }
+        .maxOfOrNull { it.startDate } ?: return 0L
+    return latest.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+}
 
 /**
  * 从系统返回的「当前周次」+ 当天日期反推学期日历（未知学期的兜底方案）。

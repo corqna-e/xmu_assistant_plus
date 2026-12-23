@@ -50,6 +50,7 @@ internal class RollcallNumberCodeLookup(
         for (date in rollcallCodeDates(start, end)) {
             val query = "course_ids=${URLEncoder.encode(resolvedCourse, "UTF-8")}&rollcall_date=$date"
             val code = matchingTimetableCode(getJson("/api/timetable_rollcalls?$query"), rollcallId, resolvedCourse)
+            android.util.Log.d("RollcallCodeDiag", "lookup id=$rollcallId course=$resolvedCourse date=$date code=$code")
             if (code.isNotBlank()) return code
         }
         return ""
@@ -71,6 +72,7 @@ internal class RollcallNumberCodeLookup(
                 isKnownLoginForm(response.body)
             ) throw MainSessionExpiredException()
             // 403 is a resource-level failure, not permission to re-login or submit.
+            android.util.Log.d("RollcallCodeDiag", "GET $path -> ${response.code} ${response.body.take(300)}")
             if (response.code !in 200..299) return null
             return if (response.body.trimStart().startsWith("[")) JSONArray(response.body) else JSONObject(response.body)
         } catch (error: MainSessionExpiredException) {

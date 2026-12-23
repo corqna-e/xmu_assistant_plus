@@ -80,8 +80,8 @@ import kotlin.math.sinh
  * GCJ-02 切片的，把 GCJ-02 经纬度直接代入 Web Mercator 即可，不需要额外偏移换算。
  */
 private const val TILE = 256
-private const val TILE_DEFAULT_LAT = 24.6096
-private const val TILE_DEFAULT_LNG = 118.3130
+internal const val TILE_DEFAULT_LAT = 24.6096
+internal const val TILE_DEFAULT_LNG = 118.3130
 private const val MIN_ZOOM = 3
 private const val MAX_ZOOM = 20
 /** 公开瓦片实际有数据的最高级别；再往上不再请求，改为把这一级瓦片放大绘制。 */
@@ -97,7 +97,7 @@ private const val RETRY_COOLDOWN_MS = 4000L
 /** 注记层瓦片在缓存里的 key 前缀，与底图 key 区分。 */
 private const val LABEL_PREFIX = "L/"
 /**
- * 是否叠加 style=8 中文注记层。默认「无字版」：该层把灰字、
+ * 是否叠加 style=8 中文注记层。用户 2026-11-15 要求回到「无字版」：该层把灰字、
  * 棕路名、橙字餐饮、白字黑框楼栋名全烧在一张 PNG 里，样式互相打架且和高德 App
  * 不一致。底图(scl=2&style=7)本身完全不含文字，关掉后地图只剩道路/绿地/建筑轮廓。
  * 注记层加载与绘制逻辑全部保留，把这里改回 true 即可恢复带地名版本。
@@ -134,12 +134,25 @@ private fun isBlankTile(b: Bitmap): Boolean {
 }
 
 /** 用 Canvas 画 256×256 栅格瓦片；拖动/缩放只改中心点，不重建 View。 */
+/**
+ * 地图上的一个地点标记（校园地图浏览模式用）。
+ * 坐标为 GCJ-02，与瓦片同一个坐标系，直接代入即可。
+ */
+internal data class TileMapMarker(
+    val id: String,
+    val latitude: Double,
+    val longitude: Double,
+    val title: String,
+    /** 首选地点用实心深色圆点区分。 */
+    val preferred: Boolean = false,
+)
+
 internal class TileMapView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val pool = Executors.newFixedThreadPool(6) { r -> Thread(r).apply { isDaemon = true } }
-    // 按真实内存计。原来设 8MB 只有 32 张，而这台机一屏要 40+ 张，
+    // v29.1：按真实内存计。原来设 8MB 只有 32 张，而这台机一屏要 40+ 张，
     // LruCache 会反复淘汰「最早被 get 的」顶部瓦片，下一帧又重新下载 —— 就是「上方瓦片一直在刷」。
-    // 多了注记层后一屏约 80 张位图（约 20MB），缓存提到 48MB 才不会抖动。
+    // v29.4：多了注记层后一屏约 80 张位图（约 20MB），缓存提到 48MB 才不会抖动。
     private val cache = object : LruCache<String, Bitmap>(48 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
@@ -189,6 +202,26 @@ internal class TileMapView(context: Context) : View(context) {
     /** 瓦片下载失败时给界面一条可读原因，避免静默白屏。 */
     var onTileError: ((String) -> Unit)? = null
 
+    /** 只读浏览模式的地点标记；选点模式留空。 */
+    var markers: List<TileMapMarker> = emptyList()
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** 点中标记时回调；与 markers 一起使用。 */
+    var onMarkerTap: ((TileMapMarker) -> Unit)? = null
+
+    /**
+     * 是否响应全部手势。嵌在可滚动页面里的地图置 false：单指只让外层页面滚动，
+     * 双指平移/缩放与点按选楼仍由地图处理；全屏浏览保持 true。
+     */
+    var gesturesEnabled: Boolean = true
+
+    private var downX = 0f
+    private var downY = 0f
+    private var pointerMoved = false
+
     fun setCenter(lat: Double, lng: Double, z: Int = 17) {
         zoom = z.coerceIn(MIN_ZOOM, MAX_ZOOM)
         centerX = lngToX(lng, zoom)
@@ -220,7 +253,7 @@ internal class TileMapView(context: Context) : View(context) {
     }
 
     /**
-     * 双指缩放：
+     * v29.2 双指缩放：
      * - 阈值从 1.35/0.74 调到 1.18/0.85，捏合一级更跟手；
      * - **不再清空缓存和请求队列**：cache 的 key 带 zoom，不同级别的瓦片可以共存，
      *清掉反而会让「正在飞的旧请求」和「新级别请求」打架，缩放瞬间闪白块；
@@ -388,7 +421,10 @@ internal class TileMapView(context: Context) : View(context) {
             "?x=$x&y=$y&z=$z&lang=zh_cn&size=1&scl=1&style=8"
         pool.execute {
             try {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                // 显式走直连：系统里装了代理类应用（Clash 等）时，ProxySelector 会把请求丢给
+                // 127.x 的本地 HTTP 代理，那层一旦不能隧道就整片空白，而且没有任何报错。
+                // 瓦片是自己的公开 CDN，不需要代理，直连最稳。
+                val conn = (URL(url).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
                     connectTimeout = 8000
                     readTimeout = 8000
                     setRequestProperty("User-Agent", "Mozilla/5.0")
@@ -420,7 +456,7 @@ internal class TileMapView(context: Context) : View(context) {
 
     private fun loadTile(z: Int, x: Int, y: Int, key: String) {
         synchronized(pending) { if (!pending.add(key)) return }
-        // scl=2 会返回 512×512 高分瓦片，且 z=19/20 仍有真实内容
+        // v29.3：scl=2 会返回 512×512 高分瓦片，且 z=19/20 仍有真实内容
         // （scl=1 到 z=19 就基本是空白图了）。z=21 起服务器一律返回空白，所以 MAX_ZOOM=20。
         val server = (x + y) % 4 + 1
         val url = "https://wprd0$server.is.autonavi.com/appmaptile" +
@@ -434,7 +470,8 @@ internal class TileMapView(context: Context) : View(context) {
                 requestRedraw()
             }
             try {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                // 同上：直连，绕开系统代理。代理层故障时瓦片会整片空白且不报错。
+                val conn = (URL(url).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
                     connectTimeout = 12000
                     readTimeout = 12000
                     setRequestProperty("User-Agent", "Mozilla/5.0")
@@ -473,12 +510,94 @@ internal class TileMapView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!gesturesEnabled) return embeddedTouch(event)
+        return fullTouch(event)
+    }
+
+    /**
+     * 嵌入可滚动页面时的触摸策略：单指只占住事件序列、移动时返回 false，由外层页面滚动接管；
+     * 第一根手指还没拖动前落下第二根手指，则转入双指平移/缩放并消费这次手势。
+     */
+    private fun embeddedTouch(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 activePointerId = event.getPointerId(0)
                 lastX = event.x
                 lastY = event.y
+                downX = event.x
+                downY = event.y
+                pointerMoved = false
+                scaleAccum = 1f
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount >= 2 && !pointerMoved) {
+                    val idx = event.actionIndex
+                    activePointerId = event.getPointerId(idx)
+                    lastX = event.getX(idx)
+                    lastY = event.getY(idx)
+                    return true
+                }
+                pointerMoved = true
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount >= 2 && !pointerMoved) {
+                    if (!scaleDetector.isInProgress) {
+                        val found = event.findPointerIndex(activePointerId)
+                        val idx = if (found >= 0) found else 0
+                        val x = event.getX(idx)
+                        val y = event.getY(idx)
+                        centerX -= (x - lastX).toDouble()
+                        centerY -= (y - lastY).toDouble()
+                        lastX = x
+                        lastY = y
+                        clamp()
+                        invalidate()
+                    }
+                    return true
+                }
+                if (event.pointerCount == 1) pointerMoved = true
+                return false
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                // 双指变单指：地图手势到此为止，余下交给外层滚动。
+                pointerMoved = true
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                notifyCenter()
+                return false
+            }
+            MotionEvent.ACTION_UP -> {
+                val wasTap = !pointerMoved && !scaleDetector.isInProgress
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                if (wasTap) {
+                    hitTestMarker(event.x, event.y)?.let { onMarkerTap?.invoke(it) }
+                    performClick()
+                } else {
+                    notifyCenter()
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                pointerMoved = true
+                return false
+            }
+        }
+        return false
+    }
+
+    private fun fullTouch(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                activePointerId = event.getPointerId(0)
+                lastX = event.x
+                lastY = event.y
+                downX = event.x
+                downY = event.y
+                pointerMoved = false
                 scaleAccum = 1f
                 return true
             }
@@ -496,6 +615,9 @@ internal class TileMapView(context: Context) : View(context) {
                     val idx = if (found >= 0) found else 0
                     val x = event.getX(idx)
                     val y = event.getY(idx)
+                    if (kotlin.math.hypot((x - downX).toDouble(), (y - downY).toDouble()) > 12f * resources.displayMetrics.density) {
+                        pointerMoved = true
+                    }
                     centerX -= (x - lastX).toDouble()
                     centerY -= (y - lastY).toDouble()
                     lastX = x
@@ -519,12 +641,87 @@ internal class TileMapView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 activePointerId = MotionEvent.INVALID_POINTER_ID
+                // 轻点（没拖动、没缩放）才判命中，拖动地图不应误触标记。
+                if (event.actionMasked == MotionEvent.ACTION_UP && !pointerMoved && !scaleDetector.isInProgress) {
+                    hitTestMarker(event.x, event.y)?.let { onMarkerTap?.invoke(it) }
+                }
                 notifyCenter()
                 performClick()
                 return true
             }
         }
         return true
+    }
+
+    /** 标记叠在瓦片之上：覆写 draw 而不是插进 onDraw，省得改动瓦片绘制主循环。 */
+    override fun draw(canvas: Canvas) {
+        super.draw(canvas)
+        drawMarkers(canvas)
+    }
+
+    private fun markerScreen(marker: TileMapMarker): android.graphics.PointF {
+        val left = centerX - width / 2.0
+        val top = centerY - height / 2.0
+        return android.graphics.PointF(
+            (lngToX(marker.longitude, zoom) - left).toFloat(),
+            (latToY(marker.latitude, zoom) - top).toFloat(),
+        )
+    }
+
+    private fun drawMarkers(canvas: Canvas) {
+        if (markers.isEmpty()) return
+        val d = resources.displayMetrics.density
+        val radius = 7f * d
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        // 楼名做重叠避让：撞上已画标签的直接跳过。
+        // 校园目录一个校区几十上百栋楼，全画必然糊成一团；跳着画反而能看清最近的范围，
+        // 放大一级重新计算又会露出更多名字。首选点排在最前面，保证它一定有名字。
+        val drawnLabels = ArrayList<RectF>()
+        val ordered = markers.sortedByDescending { it.preferred }
+        for (marker in ordered) {
+            val point = markerScreen(marker)
+            if (point.x < -80 * d || point.y < -80 * d || point.x > width + 80 * d || point.y > height + 80 * d) continue
+            paint.style = Paint.Style.FILL
+            paint.color = if (marker.preferred) Color.rgb(0x1F, 0x6B, 0x52) else Color.rgb(0x2E, 0x62, 0x80)
+            canvas.drawCircle(point.x, point.y, radius, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2.2f * d
+            paint.color = Color.WHITE
+            canvas.drawCircle(point.x, point.y, radius, paint)
+            paint.style = Paint.Style.FILL
+            // 空标题 = 只要圆点不要楼名（校园地点地图上一屏几十上百个标记，全带标签会糊成一片）。
+            if (marker.title.isBlank()) continue
+            labelPaint.textSize = 11f * d
+            val textWidth = labelPaint.measureText(marker.title)
+            val padH = 5f * d
+            val boxHeight = 17f * d
+            val boxBottom = point.y - radius - 4f * d
+            val boxTop = boxBottom - boxHeight
+            val box = RectF(point.x - textWidth / 2 - padH, boxTop, point.x + textWidth / 2 + padH, boxBottom)
+            if (box.bottom < 0f || box.top > height) continue
+            var collides = false
+            for (used in drawnLabels) {
+                if (RectF.intersects(used, box)) {
+                    collides = true
+                    break
+                }
+            }
+            if (collides) continue
+            drawnLabels.add(box)
+            labelPaint.color = Color.argb(235, 0xFF, 0xFF, 0xFF)
+            canvas.drawRoundRect(box, 4f * d, 4f * d, labelPaint)
+            labelPaint.color = Color.rgb(0x22, 0x28, 0x2B)
+            canvas.drawText(marker.title, point.x - textWidth / 2, boxBottom - 4.5f * d, labelPaint)
+        }
+    }
+
+    private fun hitTestMarker(x: Float, y: Float): TileMapMarker? {
+        val slop = 26f * resources.displayMetrics.density
+        return markers
+            .map { it to markerScreen(it) }
+            .filter { (_, point) -> kotlin.math.hypot((point.x - x).toDouble(), (point.y - y).toDouble()) <= slop }
+            .minByOrNull { (_, point) -> kotlin.math.hypot((point.x - x).toDouble(), (point.y - y).toDouble()) }
+            ?.first
     }
 
     override fun performClick(): Boolean {
@@ -539,7 +736,7 @@ internal class TileMapView(context: Context) : View(context) {
     }
 }
 
-private fun Context.findHostActivity(): Activity? {
+internal fun Context.findHostActivity(): Activity? {
     var current: Context? = this
     while (current is ContextWrapper) {
         if (current is Activity) return current
@@ -549,7 +746,7 @@ private fun Context.findHostActivity(): Activity? {
 }
 
 /**
- * 全屏选点对话框。窗口几何与底部 48dp 留白沿用已真机验证过的写法
+ * 全屏选点对话框。窗口几何与底部 48dp 留白沿用 v28 已真机验证过的写法
  * （这台荣耀的 getRootWindowInsets 会返回 bottom=0，不能只靠系统 inset）。
  */
 @Composable
@@ -558,7 +755,13 @@ internal fun TileMapPickerDialog(
     initialLongitude: Double?,
     onPicked: (Double, Double) -> Unit,
     onDismiss: () -> Unit,
+    /** 只读浏览模式：带上地点标记，并隐藏准星；点标记直接回调 onMarkerTap。 */
+    markers: List<TileMapMarker> = emptyList(),
+    onMarkerTap: ((TileMapMarker) -> Unit)? = null,
+    title: String = "地图选点",
+    subtitle: String = "拖动地图，让准星对准签到地点",
 ) {
+    val browseMode = onMarkerTap != null
     val startLat = remember(initialLatitude) {
         initialLatitude?.takeIf { it in -90.0..90.0 } ?: TILE_DEFAULT_LAT
     }
@@ -624,17 +827,17 @@ internal fun TileMapPickerDialog(
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         PrivacyText(
-                            "地图选点",
+                            title,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
                         PrivacyText(
-                            "拖动地图，让准星对准签到地点",
+                            subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    OutlinedButton(onClick = onDismiss) { PrivacyText("取消") }
+                    OutlinedButton(onClick = onDismiss) { PrivacyText(if (browseMode) "关闭" else "取消") }
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     AndroidView(
@@ -644,23 +847,28 @@ internal fun TileMapPickerDialog(
                                 setCenter(startLat, startLng, 17)
                                 onCenterChanged = { a, b -> lat = a; lng = b }
                                 onTileError = { msg -> tileError = msg }
+                                this.markers = markers
+                                this.onMarkerTap = onMarkerTap
                             }.also { mapViewRef = it }
                         },
                         update = { /* 状态都在 View 内部，重组时不重置地图 */ },
                     )
-                    Box(
-                        Modifier
-                            .align(Alignment.Center)
-                            .size(22.dp)
-                            .shadow(3.dp, CircleShape)
-                            .background(ComposeColor.White, CircleShape),
-                    ) {
+                    // 浏览模式不显示准星：没有「选中一个点」的语义，留着会让人以为要拖到某处确认。
+                    if (!browseMode) {
                         Box(
                             Modifier
                                 .align(Alignment.Center)
-                                .size(8.dp)
-                                .background(MaterialTheme.colorScheme.primary, CircleShape),
-                        )
+                                .size(22.dp)
+                                .shadow(3.dp, CircleShape)
+                                .background(ComposeColor.White, CircleShape),
+                        ) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.Center)
+                                    .size(8.dp)
+                                    .background(MaterialTheme.colorScheme.primary, CircleShape),
+                            )
+                        }
                     }
                     // 双指缩放的兜底：不管手势在什么 ROM 上表现如何，这两个按钮始终能缩放。
                     Column(
@@ -689,7 +897,7 @@ internal fun TileMapPickerDialog(
                         fontWeight = FontWeight.Bold,
                     )
                     PrivacyText(
-                        "拖动地图对准地点，双指缩放，再点下面的按钮",
+                        if (browseMode) "点地图上的标记查看地点，双指缩放" else "拖动地图对准地点，双指缩放，再点下面的按钮",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -700,10 +908,12 @@ internal fun TileMapPickerDialog(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    Button(
-                        onClick = { onPicked(lat, lng) },
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                    ) { PrivacyText("用这个点") }
+                    if (!browseMode) {
+                        Button(
+                            onClick = { onPicked(lat, lng) },
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                        ) { PrivacyText("用这个点") }
+                    }
                 }
             }
         }

@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
 /**
@@ -29,8 +30,8 @@ android {
         // 2026-11-20 升为 1.1，2026-11-25 升为 1.3）。轮次只体现在安装包文件名的 vNN 上；
         // versionCode 仅作内部构建号，用于 dumpsys / adb install 判断
         // 「装进去的是否为新包」，界面上不展示。
-        versionCode = 209
-        versionName = "1.3"
+        versionCode = 368
+        versionName = "2.0.1alpha"
         buildConfigField("boolean", "NETWORK_METRICS", "false")
         // v24：改用高德轻量版地图 SDK（纯 jar，零 so），不再需要 abiFilters。
     }
@@ -40,23 +41,12 @@ android {
         buildConfig = true
     }
 
-    composeOptions {
-        kotlinCompilerExtensionVersion = libs.versions.composeCompiler.get()
-    }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
     packaging {
-        // v17：AGP 8 默认 extractNativeLibs=false，so 以「不压缩」形式进 APK，
-        // 高德那一颗 libAMapSDK_MAP 就有 19MB，直接把安装包从 4MB 顶到 27MB。
-        // 打开 legacy packaging 后 so 会被 zip 压缩（19MB → 约 7.3MB），
-        // 安装包回落到 15MB 上下；代价只是安装时解压到 /data（运行时占用不变）。
-        jniLibs {
-            useLegacyPackaging = true
-        }
         resources {
             excludes += setOf("META-INF/NOTICE.md", "META-INF/LICENSE.md")
             // R8 removes these unused post-quantum algorithms, but retains their large
@@ -119,6 +109,7 @@ dependencies {
     // 轻量版 SDK 内置的 JS API Key 已被高德判 INVALID_USER_KEY，官方无修复版；
     // 公开栅格瓦片无需 Key、无需鉴权，jar 与 assets 一起从 APK 里彻底消失。
     implementation(libs.androidx.activity.compose)
+    implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
@@ -128,6 +119,12 @@ dependencies {
     implementation(libs.android.mail)
     implementation(libs.android.activation)
     implementation(libs.okhttp)
+    // 扫码签到：CameraX 取帧 + ZXing 本地解码（无 Google 服务依赖，离线可用）。
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.zxing.core)
 }
 
 // v112：缺口令时让 release 构建立刻失败，而不是签出一个不可发布的包、

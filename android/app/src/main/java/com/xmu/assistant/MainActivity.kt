@@ -32,7 +32,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -213,8 +212,19 @@ fun XmuAssistantApp(
     var toolReturnPage by rememberSaveable { mutableStateOf(Page.MORE) }
     // 设置下的下一级界面（当前周次 / 自动签到策略 / 考试提醒时间 / 课程坐标）
     // 返回目标原先写死是「策略」。这些页现在有两个入口 —— 设置页逐级点进来，或首页卡片直接
-    // 进入 —— 所以要记住真实来源页（首页进→回首页，设置进→回设置，课表进→回课表）。
+    // 进入（v94）—— 所以要记住真实来源页（首页进→回首页，设置进→回设置，课表进→回课表）。
     var nestedReturnPage by rememberSaveable { mutableStateOf(Page.SETTINGS) }
+    // 「权限检查」的入口：关于页与登录后的引导。两处返回都回「关于」。
+    var tutorialCheckReturnPage by rememberSaveable { mutableStateOf(Page.ABOUT) }
+    // 底栏高亮分区（v284）：二级页没有自己的底栏位，沿用「进入它时所在的一级页」——
+    // 从首页工具卡进成绩，底栏亮首页；从「我的 → 关于」进使用指南，底栏亮我的。
+    // 一级页被切到时始终覆盖它；深链直接落到二级页则落回首页。
+    var navSectionPage by rememberSaveable {
+        mutableStateOf(if (primaryDestinations.any { it.page == page }) page else Page.HOME)
+    }
+    LaunchedEffect(page) {
+        if (primaryDestinations.any { it.page == page }) navSectionPage = page
+    }
     // 桌面小组件点开时要求落到指定视图（今日课程卡 → 日程，周课表卡 → 周课表）。
     // 用「值 + 自增序号」下发给课表页，序号变化才应用一次，普通重组不会反复覆盖用户的切换。
     var scheduleViewRequest by remember { mutableStateOf("") }
@@ -330,6 +340,8 @@ fun XmuAssistantApp(
     }
 
     fun showError(message: String) {
+        // 换号/登出后已失效属主的模块报错一律不弹，避免「集体显示错误」。
+        if (!sessionEpoch.isOwnerActive(sessionOwner)) return
         toast = message
         toastSeverity = ToastSeverity.ERROR
         toastSeq += 1
@@ -424,10 +436,12 @@ fun XmuAssistantApp(
             cookieHeader = { cookieHeader },
             username = { username },
             coursesProvider = { courses },
+            // 历史签到设门：不取今天以前最近一次开学之前的记录。
+            historyCutoffMillis = { xmuHistoryCutoffMillis(ScheduleSectionState.currentProcessScheduleSnapshot()) },
             setPendingSessionRetry = { pendingSessionRetry = it },
         )
     }
-    // 签到历史也不再「进入页面就刷」，统一并入进入客户端的全量刷新。
+    // 历史签到每次进入/冷启动向前拉最近 20 条（设门到最近一次开学）。
     // 成绩：状态与动作在 ScoreSectionState；持久化（scoreRecordsJson 等）仍留在组合侧 settings。
     val scores = remember {
         ScoreSectionState(
@@ -452,6 +466,25 @@ fun XmuAssistantApp(
             writeRankCache = { json, active -> settings.storeRankCache(json, active) },
             scoreRecordsInitial = xmuScoreRecordsFromJson(settings.scoreRecordsJson),
             scoreUpdatedAtMillisInitial = settings.scoreUpdatedAtMillis,
+        )
+    }
+    // 各学年排名第一次抓取：登录后延迟 30 秒，一次冷启动只处理一档，
+    // 已成功抓过的档位永久跳过；全程静默，不抢占排名页的请求门以外资源。
+    val rankFirstFetch = remember {
+        RankFirstFetch(
+            context = activity,
+            settings = settings,
+            gate = requestGate,
+            epoch = sessionEpoch,
+            owner = sessionOwner,
+            scope = workScope,
+            loggedIn = { loggedIn },
+            cookie = { cookieHeader },
+            academicCookie = { settings.scoreCookieHeader },
+            saveCookie = { settings.scoreCookieHeader = it },
+            username = { username },
+            password = { password },
+            fingerprint = { rankScoreFingerprint(scores.scoreRecords) },
         )
     }
     // 课表：状态与动作在 ScheduleSectionState；启动/转屏恢复用进程级快照（与拆分前一致）。
@@ -509,6 +542,29 @@ fun XmuAssistantApp(
             setPendingSessionRetry = { pendingSessionRetry = it },
         )
     }
+    // 作业：只读，逐课查询。缓存落应用 filesDir（不写下载目录），登录成功后 40 秒拉一次。
+    val homework = remember {
+        HomeworkSectionState(
+            context = activity,
+            requestGate = requestGate,
+            sessionEpoch = sessionEpoch,
+            sessionOwner = sessionOwner,
+            scope = workScope,
+            loggedIn = { loggedIn },
+            cookieHeader = { cookieHeader },
+            accountName = { username },
+            // 只提示，不自动用密码重登：续登会再打一次统一认证，风控代价太高。
+            // 双保险：只有仍是当前会话属主才提示，换号途中的旧请求不得弹错误。
+            onSessionExpired = {
+                if (sessionEpoch.isOwnerActive(sessionOwner)) {
+                    show("教务登录已过期，请重新登录后查看作业")
+                }
+            },
+            // 已逾期组时间门：不取最近一次开学（夏季小学期不算）之前的逾期作业。
+            overdueGateMillis = { xmuHistoryCutoffMillis(ScheduleSectionState.currentProcessScheduleSnapshot()) },
+        )
+    }
+    LaunchedEffect(Unit) { homework.loadCachedSnapshotOnStartup() }
     // 异步加载课表缓存（文件 + 旧版加密 prefs 迁移）：避免启动首帧主线程磁盘 IO。
     // 守卫：仅当当前仍是空快照（启动期间未被网络刷新填充）才应用缓存，防止旧缓存覆盖新数据。
     // 该 LaunchedEffect 需要在 schedule 分块创建后执行（见下方 schedule 实例化之后）。
@@ -522,6 +578,8 @@ fun XmuAssistantApp(
 
     fun clearLoggedOutUi() {
         activity.stopService(Intent(activity, RollcallMonitorService::class.java))
+        // 先取消作业在飞任务，再清会话；避免旧请求在切换窗口里回写或弹过期提示。
+        homework.clear()
         cookieHeader = ""
         loggedIn = false
         rollcall.clearAll()
@@ -536,12 +594,16 @@ fun XmuAssistantApp(
         schedule.clearAll()
         // 已进入 setter 的课表后台任务也必须结束后，再最终清掉共享教务 cookie。
         settings.scoreCookieHeader = ""
-        // 退出登录：清理明文课缓存、桌面小卡片摘要和手动周次，避免排课信息残留
+        // 退出登录：清理明文课缓存与桌面小卡片摘要，避免排课信息残留。
+        // 手动周次按用户口径保留：下次登录成功后由新数据覆盖，不在登出时清空。
         deleteScheduleSnapshotFile(activity)
         // 最近十次签到缓存同样按账号绑定，登出一并删除（防串号/残留）
         deleteRollcallHistoryCacheFile(activity)
         ScheduleWidgetData.clear(activity)
-        settings.clearManualAcademicWeeks()
+        // 网站与 App 共用统一认证 SSO：只清 App 会话不够，WebView cookie 仍能让网站保持登录。
+        WebLoginCookieCleaner.clear(activity)
+        // 网站页可能当时没打开；置位让下次进入时丢弃旧 URL 与旧内核会话。
+        settings.webSessionInvalidated = true
         // 课程/课件缓存：先作废进程快照并等已准入的本地写结束，再清持久化，
         // 否则旧任务的晚到写会在清除之后把旧账号课程写回去。
         clearAcademicCachePersistence(
@@ -556,6 +618,8 @@ fun XmuAssistantApp(
         courseware.clearAll()
         // 退出登录：清考试数据缓存与提醒（考试数据不含个人信息，但跟随账号会话）
         exam.clearAll()
+        // 作业内存态与在飞任务已在函数开头清掉；磁盘缓存按账号摘要分文件保存，
+        // 下次用同一账号登录可直接显示上次结果。
         // 登出后立即刷新桌面小卡片落空态：仅清数据不刷新会让 widget 残留旧课表画面
         ScheduleWidgetProvider.refreshAll(activity)
         pendingModuleRefresh.clear()
@@ -608,6 +672,16 @@ fun XmuAssistantApp(
         ) {
             activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1301)
         }
+    }
+
+    /**
+     * 运行环境检查里点运行时权限项（相机 / 定位 / 通知）：直接弹系统授权框，
+     * 不跳应用详情页。授权结果由教程页 ON_RESUME 重新检测（与通知权限同一机制）。
+     */
+    fun requestAuditPermission(key: String) {
+        val permission = PermissionAudit.runtimePermissionName(key) ?: return
+        if (activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return
+        activity.requestPermissions(arrayOf(permission), 1302)
     }
 
     fun refreshCourses(alreadyRetriedAfterRecovery: Boolean = false): Boolean {
@@ -741,6 +815,8 @@ fun XmuAssistantApp(
                             }
                             if (busy == BusyStates.SESSION_EXPIRED_RELOGIN || busy == BusyStates.CHECKING_LOGIN_STATE) busy = BusyStates.IDLE
                             onAcceptedSuccess?.invoke()
+                            // 自动续登也是「登录后」：冷启动一档，不重复已完成档位。
+                            rankFirstFetch.start()
                         }
                     } finally {
                         recovery.finishAutoLogin(recoveryToken)
@@ -817,6 +893,8 @@ fun XmuAssistantApp(
             when (action) {
                 StartupSessionAction.KEEP_SESSION -> {
                     startupSessionReady = true
+                    // 冷启动会话仍有效：同样按「一次冷启动一档」推进首次抓取。
+                    rankFirstFetch.start()
                     if (settings.monitorDesired) {
                         activity.startForegroundService(Intent(activity, RollcallMonitorService::class.java))
                         monitorRunning = true
@@ -940,7 +1018,7 @@ fun XmuAssistantApp(
     }
 
     fun onModuleEntered(targetPage: Page) {
-        // 进入设置下的下一级界面时记录来源页。只在外层页面进入时记录 ——
+        // v84/v94：进入设置下的下一级界面时记录来源页。只在外层页面进入时记录 ——
         // 从它自己的下一级界面（添加地点 / 现场采点）回到本页时，不覆盖原来源。
         if (targetPage in nestedSettingPages && page !in nestedSettingPages &&
             page !in nestedSettingChildPages
@@ -952,6 +1030,13 @@ fun XmuAssistantApp(
         if (targetPage in toolPages && (page == Page.HOME || page == Page.MORE)) {
             toolReturnPage = page
         }
+        // 运行环境检查的来源页：从「关于」进的要回「关于」，从使用指南进的回使用指南。
+        if (targetPage == Page.TUTORIAL_CHECK && page != Page.TUTORIAL_CHECK) {
+            tutorialCheckReturnPage = page
+        }
+        // 账号页隶属「我的」：从首页账号卡的「详情 / 去登录」直接进来时，底栏高亮
+        // 也一并切到「我的」，否则人已经在账号页而底栏仍亮在首页。
+        if (targetPage == Page.ACCOUNT) navSectionPage = Page.MORE
         page = targetPage
         toast = ""
         // 切换单个页面不再自动刷新数据；全量刷新只发生在进入客户端时。
@@ -962,14 +1047,15 @@ fun XmuAssistantApp(
     // 其余保持固定层级（专业排名→成绩、添加地点→课程坐标等）。
     val backTarget = when {
         page in nestedSettingPages -> nestedReturnPage
+        page == Page.TUTORIAL_CHECK -> tutorialCheckReturnPage
         page in toolPages -> toolReturnPage
         else -> parentPage(page)
     }
 
-    // —— 每次进入客户端（冷启动 / 从后台回到前台）全量刷新一次，45 分钟节流 ——
+    // —— v12：每次进入客户端（冷启动 / 从后台回到前台）全量刷新一次，45 分钟节流 ——
     // 「进入客户端自动刷新所有界面数据，进入单页面就不自动刷新」。
     // 串行错峰 800ms：多模块同时发起 academic CAS 续登会打两个身份域。
-    // 「第一次登录不自动刷新」的两处根因：
+    // v12 修复「第一次登录不自动刷新」两处根因：
     //  1) 旧节流用 SystemClock.elapsedRealtime()，进程重启会归零，而 rememberSaveable
     //     里存的是上个进程的大数 → now-last 为负 → 被误判成「刚刷过」，冷启动直接跳过；
     //  2) 旧 LaunchedEffect 只在 loggedIn 变化时跑一次，那一刻往往仍在
@@ -977,7 +1063,8 @@ fun XmuAssistantApp(
     // 现在改用墙钟 + 登录态上升沿强制刷一次，并把「会话可用」纳入 effect key。
     var lastFullRefreshMillis by rememberSaveable { mutableStateOf(0L) }
     var fullRefreshInFlight by remember { mutableStateOf(false) }
-    var wasLoggedIn by remember { mutableStateOf(false) }
+    // 首页下拉刷新网站：序号自增，网站页下次进入（或在场时）重载当前页。
+    var webRefreshSeq by rememberSaveable { mutableIntStateOf(0) }
 
     /**
      *冷启动首次刷新前等默认网络真正可用（最多 4 秒，已可用立即返回）。
@@ -1019,18 +1106,20 @@ fun XmuAssistantApp(
             }
         }
     }
-    val sessionUsable = loggedIn && startupSessionReady &&
-        !accountTransitionInProgress && cookieHeader.isNotBlank()
-    LaunchedEffect(startupStartGeneration, startupSessionReady, sessionUsable) {
-        if (startupStartGeneration == 0 || !startupSessionReady || !sessionUsable) return@LaunchedEffect
-        // 首次登录（含冷启动自动续登）绕过节流，保证第一次进来就有数据；
-        // 同时等网络就绪再发第一个请求。
-        val firstLogin = !wasLoggedIn
-        refreshAllModulesOnEntry(force = firstLogin, waitForNetwork = firstLogin)
-        wasLoggedIn = true
-    }
-    LaunchedEffect(loggedIn) {
-        if (!loggedIn) wasLoggedIn = false
+    // v213：进入客户端不再自动全量刷新，**只在用户手动登录成功时刷一次**。
+    // 理由：教务 CAS 风控按请求频次记账，冷启动续登刷新 + 按页进入刷新会叠加打登录，
+    // 45 分钟节流挡不住（每个模块都可能各自触发一次登录）。
+    // 全量刷新现由 HomeActions.onLogin 成功后 requestFullRefresh() 触发一次；
+    // 各页自带的手动刷新保留：课表「刷新」、成绩「刷新成绩」、签到「刷新」、首页底栏重点。
+    var loginRefreshSeq by remember { mutableStateOf(0) }
+    LaunchedEffect(loginRefreshSeq) {
+        if (loginRefreshSeq == 0) return@LaunchedEffect
+        // 有当前账号缓存就先显示缓存；没有则立刻联网并显示「正在读取作业…」，
+        // 不等 40 秒延迟拉取，也绝不显示上一个账号的旧列表。
+        val cacheLoaded = homework.loadCachedSnapshotOnStartup()
+        if (!cacheLoaded) homework.refresh()
+        homework.schedulePostLoginRefresh()
+        refreshAllModulesOnEntry(force = true, waitForNetwork = false)
     }
 
     LaunchedEffect(startupStartGeneration) {
@@ -1039,7 +1128,13 @@ fun XmuAssistantApp(
     }
 
     LaunchedEffect(startupSessionReady) {
-        if (startupSessionReady) pendingModuleRefresh.release()?.let(::dispatchModuleRefresh)
+        if (startupSessionReady) {
+            pendingModuleRefresh.release()?.let(::dispatchModuleRefresh)
+            homework.loadCachedSnapshotOnStartup()
+            homework.schedulePostLoginRefresh()
+            // 上次退出时未完成的排名申请：会话就绪后自动续查，不重复提交。
+            scores.ranking.resumePendingIfAny()
+        }
         // 启动时若有缓存课表，同步一次桌面 Widget（不依赖网络刷新）
         val cached = schedule.cache
         if (startupSessionReady && cached.entries.isNotEmpty()) {
@@ -1053,22 +1148,9 @@ fun XmuAssistantApp(
         }
     }
 
-    // 首页与签到页共用只读数据。首次登录、回到前台及停留期间均按已有新鲜度刷新；
-    // 离开这两页或进入后台即停止轮询，不启动监控服务，也不提交签到。
-    LaunchedEffect(page, startupSessionReady, loggedIn, accountTransitionInProgress) {
-        if (page !in setOf(Page.HOME, Page.ROLLCALL) || !startupSessionReady ||
-            !loggedIn || accountTransitionInProgress) return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                if (moduleRefreshTracker.shouldRefresh(
-                        RefreshModule.ROLLCALL, rollcall.updatedAtMillis, System.currentTimeMillis(),
-                    )) {
-                    rollcall.refresh(showFeedback = false)
-                }
-                kotlinx.coroutines.delay(moduleFreshnessMillis(RefreshModule.ROLLCALL))
-            }
-        }
-    }
+    // v213：首页/签到页的 15 秒轮询已下线（原 repeatOnLifecycle + delay 循环）。
+    // 停在首页不再周期性打签到接口；签到数据只由「登录时全量刷新」「签到页刷新按钮」
+    // 「签到提醒服务在跑」三条路径更新。
 
     LaunchedEffect(pendingSessionRetry) {
         val retry = pendingSessionRetry ?: return@LaunchedEffect
@@ -1124,12 +1206,20 @@ fun XmuAssistantApp(
         courseWrites = courseWrites,
         setPendingSessionRetry = { pendingSessionRetry = it },
         setCookieHeader = { cookieHeader = it },
+        setUsername = { username = it },
+        setPassword = { password = it },
         setLoggedIn = { loggedIn = it },
         setStartupSessionReady = { startupSessionReady = it },
         clearLoggedOutUi = ::clearLoggedOutUi,
+        clearHomeworkForAccountSwitch = homework::clear,
         refreshMonitorHealth = ::refreshMonitorHealth,
-        // 登录成功后自动跳到「使用指南」，返回必须回首页（原先进来源是「更多」）。
-        onLoginTutorial = { toolReturnPage = Page.HOME; page = Page.TUTORIAL },
+        // v213：全量刷新只由手动登录成功触发（seq 自增 → LaunchedEffect 执行一次）。
+        requestFullRefresh = { loginRefreshSeq++ },
+        // 登录后直接进权限检查；返回固定回「关于」页。
+        // 登录成功引导进权限检查：返回时直接回「我的」（用户口径）；
+        // 从关于页主动进入仍由 onModuleEntered 记录来源，回关于页。
+        onLoginTutorial = { tutorialCheckReturnPage = Page.MORE; page = Page.TUTORIAL_CHECK },
+        onRankFirstFetch = { rankFirstFetch.start() },
     )
 
     MainScreen(
@@ -1166,9 +1256,9 @@ fun XmuAssistantApp(
         selectedCourseIds = selectedCourseIds,
         setSelectedCourseIds = { selectedCourseIds = it },
         coursesUpdatedAtMillis = academicCache.coursesUpdatedAtMillis,
-        coursewareUpdatedAtMillis = selectedCourse?.id
-            ?.let { academicCache.coursewareUpdatedAtMillis[it] }
-            ?: 0L,
+        // 「课程与课件」是一行整体状态：取所有课程里最近一次抓到课件的时间，
+        // 而不是只取当前选中课程（否则多数时候显示「未记录」，看起来像没刷过）。
+        coursewareUpdatedAtMillis = academicCache.coursewareUpdatedAtMillis.values.maxOrNull() ?: 0L,
         examReminder = ExamReminderSettings(
             enabled = settings.examReminderEnabled,
             advanceMinutes = settings.examReminderAdvanceMinutes,
@@ -1197,23 +1287,29 @@ fun XmuAssistantApp(
         exam = exam,
         schedule = schedule,
         courseware = courseware,
+        homework = homework,
         settings = settings,
         requireLogin = ::requireLogin,
         show = ::show,
         onModuleEntered = ::onModuleEntered,
         backTarget = backTarget,
+        navSection = navSectionPage,
         testNotifications = ::testNotifications,
         onRefreshCourses = { refreshCourses() },
         onOpenBackgroundSettings = ::openBackgroundSettings,
         refreshMonitorHealth = ::refreshMonitorHealth,
         requestNotificationPermissionIfNeeded = ::requestNotificationPermissionIfNeeded,
-        // 底栏「首页」键当页再次点击 → 立刻重刷各页面数据（课表/签到/考试/成绩/课件）。
+        requestAuditPermission = ::requestAuditPermission,
+        // 首页下拉刷新：刷新登录（探活/过期自动续登）、签到（当前 + 历史）与网站。
         onHomeRefresh = {
             if (requireLogin()) {
-                refreshAllModulesOnEntry(force = true)
-                show("正在刷新课表、签到、考试、成绩与课件")
+                startStartupSessionRecovery()
+                rollcall.refresh(showFeedback = false)
+                rollcall.refreshHistory()
+                webRefreshSeq += 1
             }
         },
+        webRefreshSeq = webRefreshSeq,
         scheduleViewRequest = scheduleViewRequest,
         scheduleViewRequestSeq = scheduleViewRequestSeq,
         autoToggleSeq = autoToggleSeq,

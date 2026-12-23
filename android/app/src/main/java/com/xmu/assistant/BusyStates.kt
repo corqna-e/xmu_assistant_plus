@@ -20,7 +20,7 @@ object BusyStates {
     const val LOGGING_OUT = "正在退出登录"
 
     /** 暂停后台监控进行中。 */
-    const val PAUSING_MONITOR = "正在暂停监控"
+    const val PAUSING_MONITOR = "正在暂停签到提醒"
 
     /** 课件下载进行中（CoursewareSectionState 下载互斥期内持有）。 */
     const val DOWNLOADING_COURSEWARE = "正在下载课件"

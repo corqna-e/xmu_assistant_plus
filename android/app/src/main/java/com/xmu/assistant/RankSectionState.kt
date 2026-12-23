@@ -64,6 +64,20 @@ internal class RankSectionState(
      */
     var notice by mutableStateOf("")
         private set
+
+    /** 「成绩排名」批量计算是否在跑；与排名页自己的 [loading] 分开，避免互相干扰按钮态。 */
+    var batchRunning by mutableStateOf(false)
+        private set
+    var batchError by mutableStateOf("")
+        private set
+
+    /** 排名缓存最近一次成功的时间：取所有范围结果里最新的获取时间。 */
+    val updatedAtMillis: Long
+        get() = maxOf(
+            cache.result?.obtainedAt ?: 0L,
+            cache.overall?.obtainedAt ?: 0L,
+            cache.results.values.maxOfOrNull { it.obtainedAt } ?: 0L,
+        )
     var ranges by mutableStateOf(emptyList<RankRange>())
         private set
     var selectedRange by mutableStateOf(
@@ -132,6 +146,21 @@ internal class RankSectionState(
         }
         if (selectedRange.isBlank() && choices.size == 1) selectedRange = choices.first().id
     }
+    /**
+     * 当前选中范围对应的上次缓存结果：点芯片切换后先展示这一档上次的证明结果，
+     * 等新一轮查询/下载完成再原位更新；该范围没有缓存时返回空，不拿别的范围凑数。
+     */
+    val displayedResult: RankResult?
+        get() {
+            if (ranges.isEmpty()) return cache.result
+            val range = ranges.firstOrNull { it.id == selectedRange }
+                ?: return cache.result
+            val key = rankRangeFirstFetchKey(range)
+            cache.results[key]?.let { return it }
+            cache.results.values.firstOrNull { rankResultFirstFetchKey(it) == key }?.let { return it }
+            return cache.result?.takeIf { rankResultFirstFetchKey(it) == key }
+        }
+
     val stale get() = cache.result?.let { it.fingerprint != fingerprint } == true
 
     /**
@@ -159,10 +188,208 @@ internal class RankSectionState(
         // 证明文件属于个人数据，换号/登出时一并删掉，别留给下一个账号。
         scope.launch(Dispatchers.IO) { runCatching { RankPdfStore.clear(context) } }
         ranges = emptyList(); selectedRange = ""; loading = false; stage = ""; error = ""; notice = ""
+        batchRunning = false; batchError = ""
         fingerprint = rankScoreFingerprint(emptyList())
     }
 
     fun clearLoadingState() { loading = false }
+
+    /**
+     * 「刷新情况 → 成绩排名」点击后的批量计算：
+     * 从入学以来逐个范围（含/不含校选各档）算排名，相邻两档至少间隔 30 秒。
+     * 逻辑沿用 RankFirstFetch：已有有效计算记录只读取复用、不重复提交；
+     * 逐范围结果命中同指纹缓存直接跳过，不再打教务。
+     * 每档单独占用 / 释放 rankings 门，档间 30 秒等待不占门。
+     */
+    fun computeAllRanges() {
+        if (transitioning()) { show("登录处理中，请稍候"); return }
+        if (!loggedIn() || cookie().isBlank()) { show("请先登录"); return }
+        if (batchRunning || loading) return
+        val account = username(); val pass = password()
+        val accountKey = rankDigest(account)
+        val session = epoch.snapshot(owner, cookie())
+        val active = { epoch.isCurrent(session) }
+        val startFingerprint = fingerprint
+        batchRunning = true
+        batchError = ""
+        scope.launch(Dispatchers.Main) {
+            var client: XmuRankClient? = null
+            var success = 0
+            var skipped = 0
+            var failed = 0
+            var firstError = ""
+            var lastStepAt = 0L
+            try {
+                val rankClient = try {
+                    XmuRankClient(academicCookie(), { old ->
+                        XmuScoreAutoQueryClient(account, pass, old, mayRelogin = active).forceAcademicLogin()
+                    }, active)
+                } catch (failure: Exception) {
+                    batchError = failure.message ?: "排名客户端初始化失败，请重试"
+                    return@launch
+                }
+                client = rankClient
+                val choices = withContext(Dispatchers.IO) { rankClient.ranges() }
+                check(active()) { ErrorCodes.SESSION_CHANGED }
+                if (active()) {
+                    ranges = choices
+                    restoreSelectedRange(choices)
+                }
+                // 「从入学以来」放最前，其余按服务端顺序逐个学期（各档）往后排。
+                val ordered = choices.sortedBy {
+                    if (rankTermLabel(it.term.ifBlank { it.name }).contains("入学以来")) 0 else 1
+                }
+                for (range in ordered) {
+                    ensureActive(); check(active()) { ErrorCodes.SESSION_CHANGED }
+                    val key = rankRangeFirstFetchKey(range)
+                    var working = rankCacheFromJson(readCache(), accountKey)
+                    if (working.owner != accountKey) working = RankCache(accountKey)
+                    val cached = working.results[key]
+                    if (cached != null && cached.fingerprint == startFingerprint) {
+                        skipped += 1
+                        continue
+                    }
+                    // 相邻两档之间至少间隔 30 秒，超出部分的执行时间不重复等。
+                    if (lastStepAt > 0L) {
+                        val wait = 30_000L - (System.currentTimeMillis() - lastStepAt)
+                        if (wait > 0L) delay(wait)
+                    }
+                    ensureActive(); check(active()) { ErrorCodes.SESSION_CHANGED }
+                    while (!gate.tryStart("rankings")) {
+                        delay(1000L)
+                        ensureActive(); check(active()) { ErrorCodes.SESSION_CHANGED }
+                    }
+                    try {
+                        lastStepAt = System.currentTimeMillis()
+                        suspend fun save(next: RankCache) {
+                            val json = rankCacheToJson(next.copy(selectedRangeId = selectedRange))
+                            val saved = withContext(Dispatchers.IO) { writeCache(json, active) }
+                            if (!saved) error("无法保存排名缓存")
+                            check(active()) { ErrorCodes.SESSION_CHANGED }
+                            working = next.copy(selectedRangeId = selectedRange)
+                            cache = working
+                        }
+                        val records = withContext(Dispatchers.IO) { rankClient.records() }
+                        check(active()) { ErrorCodes.SESSION_CHANGED }
+                        val existing = latestCompleteRecordForRange(records, range.id)
+                        val record: RankRecord? = if (existing != null) existing else {
+                            // 与上一次真正提交保持至少 30 秒，且先用已有记录兜底，绝不重复提交。
+                            val elapsed = System.currentTimeMillis() - working.lastSubmitAt
+                            if (working.lastSubmitAt > 0L && elapsed in 0 until 30_000L) {
+                                delay(30_000L - elapsed)
+                            }
+                            ensureActive(); check(active()) { ErrorCodes.SESSION_CHANGED }
+                            val now = System.currentTimeMillis()
+                            val before = records.map { it.id }.toSet()
+                            save(working.copy(lastSubmitAt = now, lastSubmitRangeId = range.id))
+                            withContext(Dispatchers.IO) { rankClient.submit(range.id) }
+                            val pending = RankPending(before, range, now, startFingerprint)
+                            var found: RankRecord? = null
+                            var attempt = 0
+                            while (true) {
+                                ensureActive(); check(active()) { ErrorCodes.SESSION_CHANGED }
+                                val fresh = withContext(Dispatchers.IO) { rankClient.records() }
+                                val identified = runCatching { identifyRankRecord(fresh, pending) }.getOrNull()
+                                if (identified != null && identified.participants > 0) {
+                                    found = identified
+                                    break
+                                }
+                                latestCompleteRecordForRange(fresh, range.id)?.let { found = it }
+                                if (attempt >= pollDelays.size) break
+                                delay(pollDelays[attempt])
+                                attempt += 1
+                            }
+                            found
+                        }
+                        if (record == null) {
+                            failed += 1
+                            if (firstError.isBlank()) firstError = "教务暂未生成 ${range.name} 的计算记录"
+                            continue
+                        }
+                        val pdf = withContext(Dispatchers.IO) { rankClient.certificate(record.id) }
+                        check(active()) { ErrorCodes.SESSION_CHANGED }
+                        val text = withContext(Dispatchers.IO) {
+                            runCatching {
+                                PDFBoxResourceLoader.init(context.applicationContext)
+                                PDDocument.load(pdf).use { document ->
+                                    check(document.numberOfPages in 1..10)
+                                    PDFTextStripper().getText(document)
+                                }
+                            }.getOrNull()
+                        }
+                        // 空白证明不缓存：下次点击还能重试。
+                        if (text == null || !Regex("\\d{10,16}").containsMatchIn(text)) {
+                            failed += 1
+                            if (firstError.isBlank()) firstError = "教务返回的是空白证明，已放弃保存"
+                            continue
+                        }
+                        val numbers = rankNumbersFromText(text)
+                        val obtained = System.currentTimeMillis()
+                        val pdfFile = withContext(Dispatchers.IO) {
+                            RankPdfStore.write(context, record.id, obtained, pdf)
+                        }
+                        val result = RankResult(
+                            record.id,
+                            numbers?.position ?: record.declaredRank,
+                            numbers?.participants ?: record.participants.takeIf { it > 0 },
+                            range.name,
+                            System.currentTimeMillis(),
+                            obtained,
+                            record.calculatedAt,
+                            startFingerprint,
+                            pdfFile,
+                            range.term,
+                            range.withElectives,
+                            range.semesters,
+                        )
+                        val keepResult = working.result?.takeIf { rankResultFirstFetchKey(it) != key }
+                        val next = working.copy(
+                            result = if (keepResult == null || range.id == selectedRange) result else keepResult,
+                            overall = if (isOverallWithoutElectives(range.term, range.withElectives, range.name)) {
+                                result
+                            } else {
+                                working.overall
+                            },
+                            results = working.results + (key to result),
+                        )
+                        save(next)
+                        success += 1
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (expired: RankAuthExpired) {
+                        if (firstError.isBlank()) firstError = expired.message ?: "教务登录已过期"
+                        throw expired
+                    } catch (failure: Exception) {
+                        failed += 1
+                        if (firstError.isBlank()) firstError = failure.message ?: "排名计算失败"
+                    } finally {
+                        gate.finish("rankings")
+                    }
+                }
+                if (active()) {
+                    batchError = if (success == 0 && skipped == 0 && failed > 0) {
+                        firstError.ifBlank { "排名计算失败" }
+                    } else ""
+                    show(
+                        buildString {
+                            append("排名计算完成：新增 $success 个")
+                            if (skipped > 0) append("，命中缓存 $skipped 个")
+                            if (failed > 0) append("，失败 $failed 个")
+                        },
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (active()) batchError = failure.message ?: "排名计算失败"
+            } finally {
+                withContext(NonCancellable) {
+                    client?.let { c -> runCatching { saveCookie(c.cookieHeader()) } }
+                }
+                if (active()) batchRunning = false
+            }
+        }
+    }
 
     /**
      * 进入排名页即拉一次可选范围，让「计算范围」直接展开。
@@ -193,6 +420,11 @@ internal class RankSectionState(
                 // 预加载失败不影响使用：fetch 会再拉一次并给出真实原因。
             }
         }
+    }
+
+    /** 冷启动续接：上次退出时有未完成的申请（pending 已落盘）就继续查询等待，不重复提交。 */
+    fun resumePendingIfAny() {
+        if (cache.pending != null && !loading) fetch(auto = true)
     }
 
     /**
@@ -265,7 +497,7 @@ internal class RankSectionState(
                 val fingerprintForResult = cache.result?.takeIf { it.recordId == record.id }?.fingerprint
                     ?: pending.fingerprint
                 // 名次以证明正文为准（SFXYPM=1 时服务端把「专业人数 + GPA 名次」写进正文，
-                // 一直如此）；正文没有这句时才退回计算记录的结构化字段。
+                // v1 起一直如此）；正文没有这句时才退回计算记录的结构化字段。
                 val position = numbers?.position ?: record.declaredRank
                 val total = numbers?.participants ?: record.participants.takeIf { it > 0 }
                 val obtained = System.currentTimeMillis()
@@ -282,7 +514,14 @@ internal class RankSectionState(
                         pending.range.term, pending.range.withElectives, pending.range.name,
                     )
                 ) result else working.overall
-                update(working.copy(result = result, pending = null, overall = overallNext))
+                // 同时写入逐范围缓存：下次切回这一档先展示它，查询完成再更新。
+                val rangeKey = rankFirstFetchKey(pending.range.term, pending.range.withElectives, pending.range.name)
+                update(working.copy(
+                    result = result,
+                    pending = null,
+                    overall = overallNext,
+                    results = working.results + (rangeKey to result),
+                ))
                 stage = ""
                 if (position == null) {
                     error = "证明已保存；教务记录未返回名次（${record.rankFields}），界面不显示排名。"
@@ -294,6 +533,14 @@ internal class RankSectionState(
                 if (working.pending == null) {
                     val choices = withContext(Dispatchers.IO) { client.ranges() }
                     check(active()) { ErrorCodes.SESSION_CHANGED }
+                    // 教务一个可查范围都不返回时，不能落到下面「请先选择范围」：
+                    // 那是用户没选的语义，这里根本没有可选项，得把原因说清。
+                    if (choices.isEmpty()) {
+                        ranges = emptyList()
+                        stage = ""
+                        error = "教务系统暂未提供可查询的排名范围"
+                        return@launchGatedRequest
+                    }
                     ranges = choices
                     restoreSelectedRange(choices)
                     val choice = choices.singleOrNull() ?: choices.singleOrNull { it.id == selectedRange }
@@ -419,15 +666,16 @@ internal class RankSectionState(
     /**
      * 导出证明 PDF 到统一导出目录「下载/xmu助手plus」。
      *
-     * 不再弹系统选目录对话框：长图、证明、课件统一一个落点，用户不必每次选位置。
+     * v144 起不再弹系统选目录对话框：长图、证明、课件统一一个落点，用户不必每次选位置。
      * Android 8/9 写不了公共目录，落到应用专属目录并在提示里如实说明。
      *
-     * 本地只存文件：有文件直接写出去；文件丢了（系统清理、旧版本迁移失败）时按记录号
+     * v169 起本地只存文件：有文件直接写出去；文件丢了（系统清理、旧版本迁移失败）时按记录号
      * **只读**补取一次同一份证明，绝不在导出里提交申请。
      */
     fun exportPdf(expectedRecord: String) {
-        val result = cache.result
-        if (result == null || result.recordId != expectedRecord) { show("证明已改变，请重新导出"); return }
+        val result = displayedResult?.takeIf { it.recordId == expectedRecord }
+            ?: cache.result?.takeIf { it.recordId == expectedRecord }
+        if (result == null) { show("证明已改变，请重新导出"); return }
         if (!loggedIn() || cookie().isBlank()) { show("请先登录"); return }
         if (loading || !gate.tryStart("rankings")) return
         val account = username(); val pass = password()

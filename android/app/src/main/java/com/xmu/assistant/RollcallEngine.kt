@@ -150,6 +150,20 @@ class RollcallEngine internal constructor(
         return putNumberAnswer("$baseUrl/api/rollcall/$rollcallId/answer_number_rollcall", body)
     }
 
+    /**
+     * 手动输码提交数字签到（用户自己看黑板/投影上的码输入）。
+     *
+     * 与自动路径的区别只有码的来源：这里不查历史码表、不猜日期码，
+     * 用户输入什么就提交什么，错了由平台拒绝并把原因带回来。
+     * 成功返回 true；平台拒绝抛 [RollcallAnswerRejectedException]。
+     */
+    fun answerNumberWithCode(rollcallId: String, code: String): Boolean {
+        val body = JSONObject()
+            .put("deviceId", UUID.randomUUID().toString())
+            .put("numberCode", code.trim())
+        return putNumberAnswer("$baseUrl/api/rollcall/$rollcallId/answer_number_rollcall", body)
+    }
+
     private fun answerNumber(event: RollcallEvent): Boolean {
         if (event.numberCode.isBlank()) return false
         val body = JSONObject()
@@ -279,6 +293,41 @@ class RollcallEngine internal constructor(
                 throw RollcallAnswerRejectedException(response.code)
             else -> throw RollcallAnswerUncertainException(response.code)
         }
+    }
+
+    /**
+     * 扫码签到：把二维码里解出来的 data 原样回传。
+     *
+     * 端点与载荷照抄上游（wilinz/tronclass_plus `TronClassService.signQr`）：
+     * `PUT /api/rollcall/{id}/answer_qr_rollcall`，body 只有 data 与 deviceId。
+     * 成功判据是响应体 `status == "on_call"`，只看 2xx 会把服务端的拒绝当成功。
+     *
+     * 返回 null 表示成功，否则返回可直接展示的失败原因。
+     */
+    fun answerQr(rollcallId: String, data: String): String? {
+        if (rollcallId.isBlank() || data.isBlank()) return "二维码内容不完整，未提交"
+        val body = JSONObject()
+            .put("data", data)
+            .put("deviceId", UUID.randomUUID().toString())
+        val response = try {
+            executePut("$baseUrl/api/rollcall/$rollcallId/answer_qr_rollcall", body)
+        } catch (_: IOException) {
+            return "扫码签到未提交：网络回执未收到，请核实本人记录"
+        }
+        if (response.code == 401) throw MainSessionExpiredException()
+        if (response.code in 300..399 && isIdentityRedirect(response.url, response.location)) {
+            throw MainSessionExpiredException()
+        }
+        if (response.code in 200..299 && isKnownLoginForm(response.body)) {
+            throw MainSessionExpiredException()
+        }
+        val message = runCatching { JSONObject(response.body).optString("message") }.getOrDefault("")
+        if (response.code in 200..299) {
+            val status = runCatching { JSONObject(response.body).optString("status") }.getOrDefault("")
+            if (status.isBlank() || status == "on_call") return null
+            return "签到未成功：${message.ifBlank { status }}"
+        }
+        return "扫码签到失败：HTTP ${response.code}${if (message.isBlank()) "" else " · $message"}"
     }
 
     private fun executePut(url: String, body: JSONObject): QueryHttpResponse {

@@ -70,4 +70,16 @@
             android:ellipsize="end" />
     </LinearLayout>
 
+    <!--右端贴边的类型标记：只有日程行显示「日程」，课程/作业行隐藏。
+         父 LinearLayout 已 gravity=center_vertical，这里自然垂直居中。 -->
+    <TextView android:includeFontPadding="false"
+        android:id="@+id/row_kind"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="4dp"
+        android:textColor="@color/widget_accent"
+        android:textSize="12sp"
+        android:maxLines="1"
+        android:visibility="gone" />
+
 </LinearLayout>

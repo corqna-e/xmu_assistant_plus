@@ -34,11 +34,16 @@ private fun widgetCourseBarColor(course: ScheduleWidgetCourse, palette: WidgetPa
         SCHEDULE_COLOR_PALETTE[index].toArgb()
     }
 
-/** 地点折行合并成一行；空白按「教室待确认」处理。 */
+/**
+ * 地点折行合并成一行；没有地点时返回空串（v285）。
+ *
+ * 旧版补「教室待确认」占位：这行本来是留给教室的，没有教室时那一行变成一句
+ * 谁都知道的废话，还把卡片撑高一行。现在留空，让课程行只有课名与时间。
+ */
 private fun widgetLocationText(course: ScheduleWidgetCourse): String =
     course.location.lineSequence().map { it.trim() }
         .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
-        .distinct().joinToString(" / ").ifBlank { "教室待确认" }
+        .distinct().joinToString(" / ")
 
 internal fun widgetCoursePlan(courses: List<ScheduleWidgetCourse>, nowTime: Int, availableHeight: Int, rowHeight: (ScheduleWidgetCourse) -> Int): WidgetCoursePlan {
     val upcoming = courses.filter { it.endTime > nowTime }.sortedWith(compareBy({ it.startTime }, { it.startSection }))
@@ -61,6 +66,8 @@ internal fun buildScheduleWidgetViews(
     widthDp: Int = 250,
     /**明日快照。今天的课全上完后用它做半透明的「明日课程」预告。 */
     tomorrow: ScheduleWidgetSnapshot? = null,
+    /**当天的作业截止与自定义日程：排在今日课程之后、明日预告之前。 */
+    extras: List<WidgetExtraEntry> = emptyList(),
 ): RemoteViews {
     val views = RemoteViews(context.packageName, R.layout.schedule_widget)
     // 颜色按 App 主题显式写入，不再依赖 values-night（那只看系统 uiMode）。
@@ -79,7 +86,7 @@ internal fun buildScheduleWidgetViews(
     // 「今日课程」组件不再提供「点击查看明细」——课程行、明日课程行、按钮区与
     // 卡片空白处都不挂任何点击意图，点击不产生任何动作。
     // 详情覆盖层只剩「周课表」组件在用，本布局里的 detail_overlay 已删除。
-    views.setTextViewText(R.id.widget_title, "今日课程")
+    views.setTextViewText(R.id.widget_title, "今日日程")
     views.setTextViewText(R.id.widget_week, "${today.monthValue}/${today.dayOfMonth} 周${xmuWeekdayShort(today.dayOfWeek.value)}")
     views.setViewVisibility(R.id.widget_tomorrow_box, View.GONE)
     views.removeAllViews(R.id.widget_courses)
@@ -90,7 +97,7 @@ internal fun buildScheduleWidgetViews(
         views.setTextViewText(R.id.widget_empty, text)
         return views
     }
-    if (!enabled) return empty("小卡片已关闭\n在「更多 → 外观与通知」中开启")
+    if (!enabled) return empty("小卡片已关闭\n在「我的 → 桌面小组件」中添加")
     if (snapshot == null) return empty("课表还未同步\n打开课表，刷新后即可查看")
     // Validate the date before the empty-course branch: yesterday's free day is not today's free day.
     if (snapshot.savedEpochDay != today.toEpochDay()) return empty("今日课表待更新\n点击打开课表刷新")
@@ -110,8 +117,14 @@ internal fun buildScheduleWidgetViews(
      *中间一条课程色竖条。**/
     fun tomorrowRow(course: ScheduleWidgetCourse, ellipsis: Boolean): RemoteViews =
         RemoteViews(context.packageName, R.layout.schedule_widget_tomorrow_row).apply {
-            val detail = "${course.startSection}-${course.endSection}节 · " +
-                widgetLocationText(course) + (if (ellipsis) " …" else "")
+            val section = "${course.startSection}-${course.endSection}节"
+            // 没有教室时不要留「节次 · 」的尾巴（地点已改为空串）。
+            val location = widgetLocationText(course)
+            val detail = if (location.isBlank()) {
+                section + (if (ellipsis) " …" else "")
+            } else {
+                "$section · $location" + (if (ellipsis) " …" else "")
+            }
             setTextViewText(R.id.tomorrow_row_time, formatXmuTime(course.startTime))
             setTextViewText(R.id.tomorrow_row_end, formatXmuTime(course.endTime))
             setTextViewText(R.id.tomorrow_row_name, widgetCourseLabel(course, longExamTag = true))
@@ -155,7 +168,7 @@ internal fun buildScheduleWidgetViews(
     }
 
     // 尺寸实测提到空态分支之前：明日区行数要按实际可用高度算。
-    // 明日行与 App 内卡片同构，是两行块（行高约是旧版单行文本的两倍），
+    // v128 起明日行改成与 App 内卡片同构的两行块（行高约是旧版单行文本的两倍），
     // 再按「最多 6 行」硬塞就会溢出卡片、把「今天没有课」挤成 0 高。
     val density = context.resources.displayMetrics.density
     val parent = FrameLayout(context)
@@ -193,15 +206,97 @@ internal fun buildScheduleWidgetViews(
         return ((remaining - chromeH) / rowH).coerceAtMost(tomorrowCourses.size)
     }
 
-    if (todayCourses.isEmpty()) {
-        // 今天没课：整块空间都归明日，能放几行放几行。
-        applyTomorrowLines(tomorrowRowsThatFit(availContent))
-        return empty("今天没有课\n留些时间，安排自己的计划")
+    // 作业截止 / 自定义日程：沿用今日课程行的版式。
+    // 数据来自 filesDir 里的明文 JSON（作业缓存、自定义日程），组件渲染时不需要账号信息。
+    val extraRows: List<Pair<RemoteViews, Int>> = extras.map { entry ->
+        val row = RemoteViews(context.packageName, if (wide) R.layout.schedule_widget_row_wide else R.layout.schedule_widget_row)
+        val isHomework = entry.kind == WidgetExtraKind.HOMEWORK
+        val barColor = if (isHomework) palette.homeworkBar else palette.agendaBar
+        // 右端类型标记默认隐藏，只有日程行打开（见下方 else 分支）。
+        row.setViewVisibility(R.id.row_kind, android.view.View.GONE)
+        if (isHomework) {
+            row.setTextViewText(R.id.row_time, entry.timeLabel)
+            // 窄版时间列下方那行原本放结束时间，作业行改成类型标记（宽版没有这个控件）。
+            if (!wide) row.setTextViewText(R.id.row_end_time, "截止")
+            row.setTextViewText(R.id.row_course, entry.title)
+            row.setTextViewText(R.id.row_location, entry.detail)
+            row.setTextColor(R.id.row_time, palette.homeworkInk)
+            row.setTextColor(R.id.row_course, palette.homeworkInk)
+            if (!wide) row.setTextColor(R.id.row_end_time, palette.homeworkInk)
+        } else {
+            // 日程：与课程行完全同一套版式 —— 左列上起始时刻、下结束时刻，右侧标题左对齐、地点在其下。
+            // 只有「全天」时左列没有时刻：上放「M月d日」（比时刻小半号，14 → 13sp）、下放「日程」。
+            // 文字色整套沿用课程行（时刻主色 / 标题正文 / 地点与结束时间次要色），
+            // 紫色只留在竖条上，一眼能认出是日程、又不会整行跳色。
+            val hasClock = entry.timeLabel.isNotBlank()
+            if (wide) {
+                val lead = if (!hasClock) {
+                    entry.dateLabel
+                } else if (entry.endTimeLabel.isNotBlank()) {
+                    "${entry.timeLabel}–${entry.endTimeLabel}"
+                } else {
+                    entry.timeLabel
+                }
+                row.setTextViewText(R.id.row_time, lead)
+                if (!hasClock) {
+                    row.setTextViewTextSize(R.id.row_time, android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+                }
+            } else {
+                row.setTextViewText(R.id.row_time, if (hasClock) entry.timeLabel else entry.dateLabel)
+                if (!hasClock) {
+                    row.setTextViewTextSize(R.id.row_time, android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+                }
+                // 无结束时间（全天 / 只有起点）时结束那格写「日程」，不留空。
+                row.setTextViewText(
+                    R.id.row_end_time,
+                    if (entry.endTimeLabel.isNotBlank()) entry.endTimeLabel else "日程",
+                )
+            }
+            // 右端贴边、垂直居中的类型标记：只有日程行有「日程」二字。
+            row.setViewVisibility(R.id.row_kind, android.view.View.VISIBLE)
+            row.setTextViewText(R.id.row_kind, "日程")
+            row.setTextViewText(R.id.row_course, entry.title)
+            row.setTextViewText(R.id.row_location, entry.detail)
+            row.setTextColor(R.id.row_time, palette.accent)
+            row.setTextColor(R.id.row_course, palette.primary)
+            if (!wide) row.setTextColor(R.id.row_end_time, palette.secondary)
+        }
+        row.setTextColor(R.id.row_location, palette.secondary)
+        row.setInt(R.id.row_bar, "setBackgroundColor", barColor)
+        row.setContentDescription(
+            R.id.row_course,
+            if (isHomework) "${entry.title}，${entry.timeLabel}截止，${entry.detail}"
+            else "${entry.title}，日程 ${entry.timeLabel}${entry.endTimeLabel}，${entry.detail}",
+        )
+        val view = row.apply(context, parent)
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(container.measuredWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        row to view.measuredHeight
     }
-    // 今日课已全部结束：今日区给出提示，底部明日预告仍然保留。
-    if (allDone) {
-        applyTomorrowLines(tomorrowRowsThatFit(availContent))
-        return empty("今日没有课程啦")
+
+    /** 在 [budget] 高度内尽量多放附加行，返回剩余高度。调用前课程行须已加入，保证顺序。 */
+    fun addExtras(budget: Int): Int {
+        var left = budget
+        for ((row, height) in extraRows) {
+            if (left - height < 0) break
+            left -= height
+            views.addView(R.id.widget_courses, row)
+        }
+        return left
+    }
+
+    if (todayCourses.isEmpty() || allDone) {
+        // 今天没课 / 今日课已全部结束：有作业或日程时先把它们排上，剩余空间给明日预告。
+        if (extraRows.isEmpty()) {
+            applyTomorrowLines(tomorrowRowsThatFit(availContent))
+            return empty(if (todayCourses.isEmpty()) "今天没有课\n留些时间，安排自己的计划" else "今日没有课程啦")
+        }
+        views.setViewVisibility(R.id.widget_courses, View.VISIBLE)
+        views.setViewVisibility(R.id.widget_empty, View.GONE)
+        applyTomorrowLines(tomorrowRowsThatFit(addExtras(availContent)))
+        return views
     }
 
     views.setViewVisibility(R.id.widget_courses, View.VISIBLE)
@@ -239,12 +334,19 @@ internal fun buildScheduleWidgetViews(
     // 余量放不下「固定开销 + 至少一行」时整块隐藏，不再挤占今日课程，也没有任何溢出提示。
     val plan = widgetCoursePlan(todayCourses, nowTime, availContent) { heights.getValue(it) }
     if (plan.courses.isEmpty()) {
-        applyTomorrowLines(0)
-        return empty("空间不足，拉高查看课程")
+        // 课程一行都放不下时，退而显示附加行；两者都放不下才提示空间不足。
+        if (extraRows.isEmpty()) {
+            applyTomorrowLines(0)
+            return empty("空间不足，拉高查看课程")
+        }
+        views.setViewVisibility(R.id.widget_courses, View.VISIBLE)
+        views.setViewVisibility(R.id.widget_empty, View.GONE)
+        applyTomorrowLines(tomorrowRowsThatFit(addExtras(availContent)))
+        return views
     }
-    val remain = availContent - plan.courses.sumOf { heights.getValue(it) }
-    // 能放几行放几行，不因无法全量显示而整块隐藏。
-    applyTomorrowLines(tomorrowRowsThatFit(remain))
     plan.courses.forEach { views.addView(R.id.widget_courses, rows.getValue(it)) }
+    // 优先级：今日课程 → 作业截止 / 自定义日程 → 明日预告。
+    val remain = availContent - plan.courses.sumOf { heights.getValue(it) }
+    applyTomorrowLines(tomorrowRowsThatFit(addExtras(remain)))
     return views
 }

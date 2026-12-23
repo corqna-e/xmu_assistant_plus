@@ -23,13 +23,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -65,8 +65,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import android.widget.Toast
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.state.ToggleableState
@@ -82,44 +82,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
- *教程页四个模块的滚动定位状态。四个模块依次为
- * 运行环境检查 / 使用准备 / 功能说明 / 常见问题；右侧悬浮上下键据此跳转。
+ * 下级页：权限检查。
+ *
+ * 逐项检查系统权限与后台限制；自启动没有系统查询接口，只能由用户现场核对后
+ * 点「确认正常」。确认结果落盘，进入本页直接读回。
  */
-internal class TutorialJumpState {
-    /** 各模块顶部在滚动内容中的像素位置（onGloballyPositioned 回填）。 */
-    val sectionOffsets = IntArray(4)
-    /** 当前所处模块（0..3），随滚动实时更新。 */
-    var activeSection by mutableIntStateOf(0)
-}
-
 @Composable
-internal fun TutorialPage(
-    scrollState: androidx.compose.foundation.ScrollState,
-    navigate: (String) -> Unit,
-    onOpenBackgroundSettings: () -> Unit = {},
+internal fun TutorialCheckPage(
     onRequestNotificationPermission: () -> Unit = {},
-    /**右侧悬浮跳模块键的定位状态（由 MainScreen 持有）。 */
-    jumpState: TutorialJumpState? = null,
+    onRequestAuditPermission: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
-    // 滚动时更新当前模块，供右侧悬浮键判断上/下一条与边界禁用。
-    if (jumpState != null) {
-        LaunchedEffect(Unit) {
-            snapshotFlow { scrollState.value }.collect { y ->
-                var current = 0
-                jumpState.sectionOffsets.forEachIndexed { index, offset ->
-                    if (index > 0 && offset > 0 && offset <= y + 100) current = index
-                }
-                jumpState.activeSection = current
-            }
-        }
-    }
     var entries by remember { mutableStateOf(PermissionAudit.inspect(context)) }
     var checkedAtMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    // 自启动没有系统查询接口，只能由用户现场核对后点「确认正常」。
-    // 确认结果落盘，进入本页时直接读回——不再每次进页面都要求确认。
-    // 确认绑定「一次检测结果」——点「重新检测」等同于重新审一遍，人工确认随之作废，
-    // 需要再点一次「确认正常」；进入本页、从系统设置返回只刷新检测项，不作废确认。
     var autostartConfirmedAt by remember { mutableLongStateOf(PermissionAudit.autostartConfirmedAt(context)) }
     val autostartConfirmed = autostartConfirmedAt > 0L
     val recheck: (Boolean) -> Unit = { dropAutostartConfirmation ->
@@ -139,45 +114,41 @@ internal fun TutorialPage(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val passed = entries.count { it.state == AuditState.PASS } + if (autostartConfirmed) 1 else 0
-    val total = entries.size
-    // 子项目默认折叠；列表只渲染未完成项，已通过项自动隐藏，全部通过时整段明细不显示。
-    var detailExpanded by rememberSaveable { mutableStateOf(false) }
-    val pending = entries.filter {
-        it.state != AuditState.PASS && !(it.key == "autostart" && autostartConfirmed)
+    val isDone: (AuditEntry) -> Boolean = { item ->
+        item.state == AuditState.PASS || (item.key == "autostart" && autostartConfirmed)
     }
+    val passed = entries.count(isDone)
+    val total = entries.size
+    // 需授权 / 未授权按条目固定归类；已授权按实时检测结果归类。
+    val needAuthKeys = setOf("notification", "battery", "autostart", "background")
+    val needAuth = entries.filter { !isDone(it) && it.key in needAuthKeys }
+    val unauthorized = entries.filter { !isDone(it) && it.key !in needAuthKeys }
+    val granted = entries.filter(isDone)
     val checkedAtText = remember(checkedAtMillis) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date(checkedAtMillis))
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        // 运行环境检查卡重做 —— 与页面其它白卡统一（去掉浅蓝整卡与 1.5dp 粗描边），
-        // 用「计数 + 细进度条 + 单行状态」替代层层嵌套的彩色块；明细展开后仍逐项可跳设置。
-        // 不用 PreviewCard 的统一 contentPadding/spacing —— 需要四边不等的卡底留白
-        // 与「重新检测」行的上间距特例，改为直接 Surface + 手动间距（等价原 spacedBy(12)）。
+        // 一张卡：顶部只留标题与通过率，底部放重新检测；中间按作业页的分栏语言分三组。
         Surface(
-            modifier = Modifier
-                .onGloballyPositioned { jumpState?.sectionOffsets?.set(0, it.positionInParent().y.toInt()) }
-                .fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth(),
             color = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = AppCardShape,
             shadowElevation = AppCardElevation,
         ) {
             Column(
-                // 卡底 15dp —— 比四边统一 16dp 略松一点，与页面其它卡片的留白节奏一致。
-                // 间距一律用 dp 表达，不按截图量像素换算（换设备或改系统字体大小都会失配）。
                 Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 15.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    PreviewIconBox(R.drawable.ic_nav_check)
+                    PreviewIconBox(R.drawable.ic_check_circle)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        PrivacyText("运行环境检查", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        PrivacyText("相关权限", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         PrivacyText(
-                            "七项设置决定签到监控与提醒能否稳定送达",
+                            "七项设置决定签到提醒、扫码与通知能否稳定送达",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -196,7 +167,6 @@ internal fun TutorialPage(
                         )
                     }
                 }
-                // 通过率细进度条：不引入新颜色，全通过转绿、否则保持主色蓝。
                 val accent = if (passed == total) themeSuccess() else themePrimary()
                 Box(
                     Modifier
@@ -212,134 +182,106 @@ internal fun TutorialPage(
                             .background(accent, RoundedCornerShape(999.dp)),
                     )
                 }
-                Row(
-                    Modifier.padding(top = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .size(7.dp)
-                            .background(if (pending.isEmpty()) themeSuccess() else themeOnAmber(), CircleShape),
-                    )
-                    PrivacyText(
-                        if (pending.isEmpty()) "七项检查全部通过，后台提醒可正常送达"
-                        else "有 ${pending.size} 项待处理，系统可能中断后台提醒",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (pending.isNotEmpty()) {
-                    Surface(
-                        onClick = { detailExpanded = !detailExpanded },
-                        modifier = Modifier.padding(top = 12.dp).fillMaxWidth(),
-                        color = themeInfoCard(),
-                        shape = AppInnerShape,
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PrivacyText(
-                                if (detailExpanded) "收起待处理明细" else "查看 ${pending.size} 项待处理明细",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                                color = themePrimary(),
-                                modifier = Modifier.weight(1f),
-                            )
-                            PrivacyText(
-                                if (detailExpanded) "▴" else "▾",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = themePrimary(),
-                            )
-                        }
+
+                val groups = listOf(
+                    Triple("需授权", needAuth, themeOnAmber()),
+                    Triple("未授权", unauthorized, themeWarning()),
+                    Triple("已授权", granted, themeSuccess()),
+                )
+                groups.forEach { (label, items, barColor) ->
+                    PreviewSectionHeader(title = label, trailing = "${items.size}", barColor = barColor)
+                    if (items.isEmpty()) {
+                        PrivacyText(
+                            "无",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 12.dp, top = 2.dp),
+                        )
                     }
-                    if (detailExpanded) {
-                        pending.forEachIndexed { index, item ->
-                            if (index > 0) {
-                                HorizontalDivider(
-                                modifier = Modifier.padding(top = 12.dp),
+                    items.forEachIndexed { index, item ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(top = 5.dp),
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             )
-                            }
-                            val dotColor = when (item.state) {
-                                AuditState.PASS -> themeSuccess()
-                                AuditState.FAIL -> themeWarning()
-                                AuditState.MANUAL -> themeOnAmber()
-                            }
-                            Row(
-                                Modifier
-                                    .padding(top = 12.dp)
-                                    .fillMaxWidth()
-                                    .clickable {
+                        }
+                        val itemDone = isDone(item)
+                        val dotColor = when {
+                            itemDone -> themeSuccess()
+                            item.state == AuditState.FAIL -> themeWarning()
+                            else -> themeOnAmber()
+                        }
+                        Row(
+                            Modifier
+                                .padding(top = 5.dp)
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (PermissionAudit.isRuntimePermission(item.key)) {
                                         if (item.key == "notification") onRequestNotificationPermission()
-                                        else PermissionAudit.openSettings(context, item.key)
-                                        recheck(false)
+                                        else onRequestAuditPermission(item.key)
+                                    } else {
+                                        PermissionAudit.openSettings(context, item.key)
                                     }
-                                    .padding(vertical = 11.dp),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    Modifier
-                                        .padding(top = 5.dp)
-                                        .size(8.dp)
-                                        .background(dotColor, CircleShape),
-                                )
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    PrivacyText(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                                    PrivacyText(item.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    PrivacyText(
-                                        item.detail,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        // 处置指引多为 40~50 字，labelSmall 在 320dp 宽度下每行约 20 字，
-                                        // 限 2 行会截断后半句（如「授权后返回本页会自动重新检测」），故放到 3 行。
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    recheck(false)
                                 }
-                                Column(
-                                    horizontalAlignment = Alignment.End,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    when (item.state) {
-                                        AuditState.PASS -> PreviewBadge("正常", PreviewBadgeTone.GREEN)
-                                        AuditState.FAIL -> PreviewBadge("待处理", PreviewBadgeTone.AMBER)
-                                        AuditState.MANUAL -> PreviewBadge("需确认", PreviewBadgeTone.AMBER)
-                                    }
-                                    // 自启动没有系统查询接口，只能由用户在现场核对后手动确认；
-                                    // 确认结果写入本机设置，进入本页时直接读回。
-                                    if (item.key == "autostart") {
-                                        Surface(
-                                            onClick = {
-                                                autostartConfirmedAt = PermissionAudit.confirmAutostart(context)
-                                            },
-                                            color = themePrimarySoft(),
-                                            shape = RoundedCornerShape(999.dp),
-                                        ) {
-                                            PrivacyText(
-                                                "确认正常",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = themePrimary(),
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            )
-                                        }
+                                .padding(vertical = 11.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .padding(top = 5.dp)
+                                    .size(8.dp)
+                                    .background(dotColor, CircleShape),
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                PrivacyText(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                                PrivacyText(item.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                PrivacyText(
+                                    item.detail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                when {
+                                    itemDone -> PreviewBadge("已授权", PreviewBadgeTone.GREEN)
+                                    item.state == AuditState.FAIL -> PreviewBadge("未授权", PreviewBadgeTone.AMBER)
+                                    else -> PreviewBadge("需授权", PreviewBadgeTone.AMBER)
+                                }
+                                // 自启动没有系统查询接口，只能由用户现场核对后手动确认。
+                                if (item.key == "autostart" && !itemDone) {
+                                    Surface(
+                                        onClick = {
+                                            autostartConfirmedAt = PermissionAudit.confirmAutostart(context)
+                                        },
+                                        color = themePrimarySoft(),
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        PrivacyText(
+                                            "确认正常",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = themePrimary(),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
+
+                // 重新检测与检测时间提到卡片底部（三组之后）。
                 Row(
                     Modifier.padding(top = 16.dp).fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 压掉 TextButton 的垂直内边距与 48dp 最小触摸下限（
-                    // LocalMinimumInteractiveComponentSize 姿势），行的上下空白改由
-                    // 外层 top 16dp 与卡片底部留白（dp）控制。
                     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
                         TextButton(
                             onClick = { recheck(true) },
@@ -349,21 +291,21 @@ internal fun TutorialPage(
                     }
                     PrivacyText("上次检测 $checkedAtText", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                // 已删：不再显示「自启动已于 … 确认为允许 · 重新确认」记录行。
-                // 撤销确认的唯一入口就是「重新检测」——重新检测本身就会作废确认，
-                // 两者功能重复，删掉这一行不损失任何能力。
             }
-            }
-        // 使用准备：四步，编号方块 + 标题 + 说明，第 2 步指向本页检查卡、不跳转。
-        Box(Modifier.fillMaxWidth().onGloballyPositioned { jumpState?.sectionOffsets?.set(1, it.positionInParent().y.toInt()) }) {
-            PreviewSectionHeader("使用准备", "按顺序完成四项")
         }
-        val steps = listOf(
-            Triple("01", "登录校园账号", "在首页填写学号与密码完成登录；可选择在本机记住账号，便于后续一键切换。") to "首页",
-            Triple("02", "完成运行环境检查", "逐项处理上方检查卡中标记为「待处理」与「需确认」的项目，全部通过后后台提醒才可靠。") to "",
-            Triple("03", "配置通知渠道", "在「外观与通知」中选择本机通知、微信 PushPlus 或邮箱，并发送测试通知确认可达。") to "通知",
-            Triple("04", "启动签到监控", "在首页开启自动签到；轮询间隔与自动处理时机可在「设置 → 自动签到策略」中调整。") to "策略",
-        )
+    }
+}
+
+/** 下级页：使用准备。四步按顺序排列，第 2 步指向检查子页、不跳转。 */
+@Composable
+internal fun TutorialStepsPage(navigate: (String) -> Unit) {
+    val steps = listOf(
+        Triple("01", "登录校园账号", "在首页填写学号与密码完成登录；可选择在本机记住账号，便于后续一键切换。") to "首页",
+        Triple("02", "完成权限检查", "逐项处理「权限检查」中标记为「未授权」与「需确认」的项目，全部通过后后台提醒才可靠。") to "",
+        Triple("03", "配置通知渠道", "在「我的 → 通知」中选择本机通知、微信 PushPlus 或邮箱，并发送测试通知确认可达。") to "通知",
+        Triple("04", "启动签到提醒", "在首页开启签到提醒与自动签到；轮询间隔与自动处理时机可在「签到设置 → 自动签到策略」中调整。") to "策略",
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         steps.forEach { (step, target) ->
             PreviewCard(onClick = if (target.isBlank()) null else ({ navigate(target) })) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -380,20 +322,24 @@ internal fun TutorialPage(
                 }
             }
         }
-        // 功能说明：按使用场景的静态说明，整卡不可点、无跳转箭头。
-        Box(Modifier.fillMaxWidth().onGloballyPositioned { jumpState?.sectionOffsets?.set(2, it.positionInParent().y.toInt()) }) {
-            PreviewSectionHeader("功能说明", "按使用场景")
-        }
-        val features = listOf(
-            Triple(R.drawable.ic_nav_grid, "课表", "提供周课表与日程两种视图，可用右下角缩放条调整密度与字号；「调课」仅修改本机显示，可随时还原。"),
-            Triple(R.drawable.ic_nav_bell, "签到与自动处理", "按设定间隔轮询签到事件，数字签到、雷达签到等类型按策略提醒或自动处理；开启自动监控后仅在课程时段内运行，其余时间待机，签到记录在「签到」页查看，正在进行的签到卡会显示本人的签到状态（已签、迟到、请假）。自动处理未能完成、或名单里无法确认本人状态时，会弹出需手动确认的提醒（同一场签到只提醒一次）。"),
-            Triple(R.drawable.ic_nav_location, "课程坐标", "维护雷达签到的课程地点，可从校区地点中选择，也可地图选点或教室现场采点。"),
-            Triple(R.drawable.ic_nav_scores, "成绩与专业排名", "查询各学期成绩与绩点，支持模拟成绩预估；成绩长图统一保存到「下载 → xmu助手plus」，页面底部显示入学以来（不含校选）的专业名次。绩点与专业排名证明由成绩页进入：选择计算范围提交申请，由教务统一计算后取回证明并解析名次，结果标注名次、人数与统计口径；证明文件可导出为 PDF，文件名标注范围与导出时间。"),
-            Triple(R.drawable.ic_nav_folder, "课程课件", "按课程浏览与批量下载课件，统一保存到手机「下载 → xmu助手plus」文件夹，无需额外授权；平台未提供下载地址的资源仅保存入口。未查看的新增课件排在最前，没有文件的课程收纳进「无文件课程」组、默认折叠。下载区的「检查本地」会扫描本机已下载的文件并补标为已下载；标记为已下载、本地却找不到文件的会显示「？已下载」；「取消」停止尚未开始的下载并清理未完成的残片。"),
-            Triple(R.drawable.ic_nav_calendar, "考试安排与提醒", "查看考试时间与考场，可手动添加考试；可设置提前提醒分钟数与全屏提醒，准点触发依赖精确闹钟权限。"),
-            Triple(R.drawable.ic_nav_home, "桌面小组件", "今日课程小卡片与周课表小部件均在「外观与通知」页添加，添加后随课表数据自动刷新。"),
-            Triple(R.drawable.ic_nav_settings, "隐私模式", "在「外观与通知」开启后，页面文字随机替换为无意义内容以防旁人窥屏；桌面小组件不受影响，课件与导出提示中的文件名保持原样以便查找，成绩页的排名数字显示为等长星号，点击数字可临时查看真实名次（可在隐私规则中关闭）。"),
-        )
+    }
+}
+
+/** 下级页：功能说明。按使用场景的静态说明，整卡不可点、无跳转箭头。 */
+@Composable
+internal fun TutorialFeaturesPage() {
+    val features = listOf(
+        Triple(R.drawable.ic_nav_grid, "课表", "提供周课表与日程两种视图，可用右下角缩放条调整密度与字号；「调课」仅修改本机显示，可随时还原。"),
+        Triple(R.drawable.ic_nav_bell, "签到与自动处理", "按设定间隔轮询签到事件，数字签到、雷达签到等类型按策略提醒或自动处理；开启签到提醒后仅在课程时段内运行，其余时间待机，签到记录在「签到」页查看，正在进行的签到卡会显示本人的签到状态（已签、迟到、请假）。自动处理未能完成、或名单里无法确认本人状态时，会弹出需手动确认的提醒（同一场签到只提醒一次）。"),
+        Triple(R.drawable.ic_nav_location, "课程坐标", "维护雷达签到的课程地点，可从校区地点中选择，也可地图选点或教室现场采点。手机原始定位为 WGS-84，现场采点与「用当前位置」在采集时已转成 GCJ-02；地图、已存课程坐标与签到提交统一为 GCJ-02，直接对应，无需再换算。"),
+        Triple(R.drawable.ic_nav_location, "校园地图", "查看思明／翔安／漳州三校区楼宇分布，支持搜楼名、按校区筛选与点标记看楼名和坐标；内嵌地图单指滚动页面，双指拖动、缩放或点标记选楼由地图处理，需要单指拖动时点「全屏」。"),
+        Triple(R.drawable.ic_nav_scores, "成绩与专业排名", "查询各学期成绩与绩点，支持模拟成绩预估；成绩长图统一保存到「下载 → xmu助手plus」，页面底部显示入学以来（不含校选）的专业名次。绩点与专业排名证明由成绩页进入：选择计算范围提交申请，由教务统一计算后取回证明并解析名次，结果标注名次、人数与统计口径；证明文件可导出为 PDF，文件名标注范围与导出时间。"),
+        Triple(R.drawable.ic_nav_folder, "课程课件", "按课程浏览与批量下载课件，统一保存到手机「下载 → xmu助手plus」文件夹，无需额外授权；平台未提供下载地址的资源仅保存入口。未查看的新增课件排在最前，没有文件的课程收纳进「无文件课程」组、默认折叠。下载区的「检查本地」会扫描本机已下载的文件并补标为已下载；按「取消」会停止尚未开始的下载并清理未完成的残片。"),
+        Triple(R.drawable.ic_nav_calendar, "考试安排与提醒", "查看考试时间与考场，可手动添加考试；可设置提前提醒分钟数与全屏提醒，准点触发依赖精确闹钟权限。"),
+        Triple(R.drawable.ic_nav_home, "桌面小组件", "今日日程小卡片与周课表小部件均在「我的」页添加，添加后随课表数据自动刷新。"),
+        Triple(R.drawable.ic_nav_settings, "隐私模式", "在「我的」页开启后，页面文字随机替换为无意义内容以防旁人窥屏；桌面小组件不受影响，课件与导出提示中的文件名保持原样以便查找，成绩页的 rank 与名次整块不显示、点击无法查看（可在隐私规则中关闭）。"),
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         features.forEach { (icon, title, description) ->
             PreviewCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -405,22 +351,25 @@ internal fun TutorialPage(
                 }
             }
         }
-        // 常见问题：点击展开/收起，同一时间只展开一项，默认全部收起。
-        var expandedFaq by rememberSaveable { mutableStateOf("") }
-        val faqs = listOf(
-            Triple(R.drawable.ic_nav_grid, "课程或签到数据为空", "请先确认已登录且账号状态正常。校园网或 VPN 异常会导致数据请求失败；退出后重新登录并刷新可排除会话过期。"),
-            Triple(R.drawable.ic_nav_bell, "锁屏后收不到提醒", "系统会限制后台应用。请在本页检查卡中完成通知、电池优化、自启动与后台运行四项授权，并确认自动监控的时段设置正确。"),
-            Triple(R.drawable.ic_nav_bell, "邮件或微信通知未送达", "请核对 SMTP 授权码、收件地址与端口，或 PushPlus Token；核对后发送测试通知验证。"),
-            Triple(R.drawable.ic_nav_folder, "课件无法下载", "平台未提供下载地址时，应用不会绕过平台限制，仅保存入口并说明原因；请到平台端确认资源是否开放下载。"),
-            Triple(R.drawable.ic_nav_scores, "申请证明后排名没有变化", "排名由教务按批次统一计算，提交申请不会立即触发重算；已有证明会直接读取复用。成绩变化后重新提交绩点计算，排名才会随之更新。"),
-            Triple(R.drawable.ic_nav_folder, "旧课件文件夹中的文件无法识别", "更换安装来源后，系统限制应用读取旧目录「下载/xmu助手课件」，应用已改用「下载/xmu助手plus」；旧目录中的文件请在文件管理器中自行处理。"),
-            Triple(R.drawable.ic_nav_location, "地图选点无法加载", "地图底图通过网络加载，空白时检查网络后重试；现场采点需要定位权限。"),
-            Triple(R.drawable.ic_nav_calendar, "考试提醒不准时", "请确认已授予精确闹钟权限，且系统未对本应用启用省电限制；偏差较大时可在「考试提醒」页调整提前分钟数。"),
-        )
-        PreviewCard(modifier = Modifier.onGloballyPositioned {
-            jumpState?.sectionOffsets?.set(3, it.positionInParent().y.toInt())
-        }) {
-            PreviewSectionHeader("常见问题", "${faqs.size} 项 · 点击展开")
+    }
+}
+
+/** 下级页：常见问题。点击展开/收起，同一时间只展开一项，默认全部收起。 */
+@Composable
+internal fun TutorialFaqPage() {
+    var expandedFaq by rememberSaveable { mutableStateOf("") }
+    val faqs = listOf(
+        Triple(R.drawable.ic_nav_grid, "课程或签到数据为空", "请先确认已登录且账号状态正常。校园网或 VPN 异常会导致数据请求失败；退出后重新登录并刷新可排除会话过期。"),
+        Triple(R.drawable.ic_nav_bell, "锁屏后收不到提醒", "系统会限制后台应用。请在「权限检查」中完成通知、电池优化、自启动与后台运行四项授权，并确认签到提醒的时段设置正确。"),
+        Triple(R.drawable.ic_nav_bell, "邮件或微信通知未送达", "请核对 SMTP 授权码、收件地址与端口，或 PushPlus Token；核对后发送测试通知验证。"),
+        Triple(R.drawable.ic_nav_folder, "课件无法下载", "平台未提供下载地址时，应用不会绕过平台限制，仅保存入口并说明原因；请到平台端确认资源是否开放下载。"),
+        Triple(R.drawable.ic_nav_scores, "申请证明后排名没有变化", "排名由教务按批次统一计算，提交申请不会立即触发重算；已有证明会直接读取复用。成绩变化后重新提交绩点计算，排名才会随之更新。"),
+        Triple(R.drawable.ic_nav_folder, "旧课件文件夹中的文件无法识别", "更换安装来源后，系统限制应用读取旧目录「下载/xmu助手课件」，应用已改用「下载/xmu助手plus」；旧目录中的文件请在文件管理器中自行处理。"),
+        Triple(R.drawable.ic_nav_location, "地图选点无法加载", "地图底图通过网络加载，空白时检查网络后重试；现场采点需要定位权限。"),
+        Triple(R.drawable.ic_nav_calendar, "考试提醒不准时", "请确认已授予精确闹钟权限，且系统未对本应用启用省电限制；偏差较大时可在「考试提醒」页调整提前分钟数。"),
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        PreviewCard {
             faqs.forEach { (icon, question, answer) ->
                 val expanded = expandedFaq == question
                 PreviewListRow(
@@ -453,17 +402,9 @@ internal fun TutorialPage(
 internal fun NotificationSettingsPreviewPage(
     settings: AssistantSettings,
     current: NotificationSettings,
-    themeMode: String,
-    onThemeModeChanged: (String) -> Unit,
-    // 隐私模式 —— 顶部大标题逐字换字母；「签到」「成绩」字样换成「举手」「游戏点」，样式不变。
-    privacyMode: Boolean = false,
-    onPrivacyModeChanged: (Boolean) -> Unit = {},
     onTest: (NotificationSettings) -> Unit,
-    // 桌面小组件从「策略」搬来，与本页的「外观」同属显示类设置。
+    // 只保留通知渠道：外观/隐私/桌面小组件已搬到「我的」页，本页不再承接。
     // 注意 onSaved 必须保持最后一个参数：调用方用尾随 lambda 传它。
-    onAddWidget: () -> Unit,
-    // 周课表小部件与今日课程分开添加，默认空实现兼容旧调用点。
-    onAddWeekWidget: () -> Unit = {},
     onSaved: (NotificationSettings) -> Unit,
 ) {
     var systemEnabled by rememberSaveable { mutableStateOf(current.systemEnabled) }
@@ -508,54 +449,8 @@ internal fun NotificationSettingsPreviewPage(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        // 外观在前：主题模式与隐私模式属于显示类设置，先于通知渠道。
-        PreviewSectionHeader("外观")
         PreviewCard {
-            SegmentedOptions(
-                options = listOf(THEME_MODE_SYSTEM to "跟随系统", THEME_MODE_LIGHT to "浅色", THEME_MODE_DARK to "深色"),
-                selected = themeMode,
-                onSelected = onThemeModeChanged,
-            )
-        }
-        PreviewCard {
-            // 隐私模式。开启后各页顶部大标题逐字换随机字母（个数等于原字数），
-            // 敏感词按 PRIVACY_SUBSTITUTIONS 换词，字体与配色保持不变。
-            // 说明文案按需求原样保留关键词，故本行屏蔽替换，否则「考」「课」「成绩」「签到」
-            // 会被自身规则改写、看不懂在讲什么。行尾问号图标点开全量替换规则。
-            var privacyRulesVisible by rememberSaveable { mutableStateOf(false) }
-            androidx.compose.runtime.CompositionLocalProvider(LocalPrivacyMode provides false) {
-                SettingSwitch(
-                    title = "隐私模式",
-                    subtitle = "将顶部大标题替换为乱码；将敏感词“考”“课”“成绩”“签到”替换为其他词。",
-                    checked = privacyMode,
-                    action = {
-                        Surface(
-                            onClick = { privacyRulesVisible = true },
-                            shape = CircleShape,
-                            color = themePrimarySoft(),
-                            modifier = Modifier.padding(end = 10.dp).size(20.dp),
-                        ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                PrivacyText(
-                                    "?",
-                                    color = themePrimary(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    },
-                    onChecked = onPrivacyModeChanged,
-                )
-                if (privacyRulesVisible) {
-                    PrivacyRulesDialog(settings) { privacyRulesVisible = false }
-                }
-            }
-        }
-        // 分组顺序：外观 → 通知 → 桌面小组件。
-        PreviewSectionHeader("通知")
-        PreviewCard {
-            ChannelHeader(R.drawable.ic_nav_bell, "本机通知", "签到、监控异常与考试提醒", systemEnabled) { systemEnabled = it }
+            ChannelHeader(R.drawable.ic_nav_bell, "本机通知", "签到、提醒异常与考试提醒", systemEnabled) { systemEnabled = it }
             PreviewBadge("系统权限正常", PreviewBadgeTone.GREEN)
         }
         PreviewCard {
@@ -604,28 +499,6 @@ internal fun NotificationSettingsPreviewPage(
                 )
                 OutlinedButton(onClick = { if (!invalidPorts) onTest(snapshot()) }, enabled = !invalidPorts, modifier = Modifier.fillMaxWidth()) { PrivacyText("发送测试通知") }
             }
-        }
-        // 从策略页搬入。只搬「小组件」相关，当前周次仍留在策略页。
-        // 删除「桌面小卡片总开关」，两张卡片改由系统桌面直接添加。
-        PreviewSectionHeader("桌面小组件")
-        PreviewCard {
-            PreviewListRow(
-                icon = R.drawable.ic_nav_calendar,
-                title = "今日课程小卡片",
-                subtitle = "桌面显示当天课程与教室",
-                trailing = {},
-            )
-            OutlinedButton(onClick = onAddWidget, modifier = Modifier.fillMaxWidth()) { PrivacyText("添加到桌面") }
-        }
-        PreviewCard {
-            // 周课表小部件（整周表格，独立绘制）。
-            PreviewListRow(
-                icon = R.drawable.ic_nav_grid,
-                title = "周课表小部件",
-                subtitle = "桌面显示整周课程表",
-                trailing = {},
-            )
-            OutlinedButton(onClick = onAddWeekWidget, modifier = Modifier.fillMaxWidth()) { PrivacyText("添加周课表小部件") }
         }
     }
 }
@@ -755,10 +628,10 @@ internal fun StrategyPreviewPage(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        PreviewSectionHeader("监控策略", "已保存")
+        PreviewSectionHeader("签到提醒策略", "已保存")
         PreviewCard {
             SettingSwitch(
-                "自动监控",
+                "自动签到提醒",
                 "只在有课的前 30 分钟至结束后 30 分钟内检查签到，其余时段待机",
                 autoMonitor,
             ) { enabled ->
@@ -767,7 +640,7 @@ internal fun StrategyPreviewPage(
             }
             PrivacyText(
                 if (!autoMonitor) {
-                    "已关闭时段限制：监控运行期间全程检查签到。"
+                    "已关闭时段限制：签到提醒运行期间全程检查签到。"
                 } else when {
                     scheduleEntryCount == null -> "正在读取课表…"
                     scheduleEntryCount == 0 -> "还没读到课表，时段限制暂时无法生效——请先到「课表」页刷新一次。"
@@ -778,7 +651,7 @@ internal fun StrategyPreviewPage(
             )
         }
         // 原「自动签到策略」的两张卡片已合并进三级界面，二级页只留入口；
-        // 本入口与「课程坐标」同归「签到设置」分组。
+        // 按用户要求，本入口与「课程坐标」同归「签到设置」分组。
         PreviewSectionHeader("签到设置")
         PreviewCard(onClick = onOpenAutoSignInStrategy) {
             PreviewListRow(
@@ -821,7 +694,7 @@ internal fun StrategyPreviewPage(
                 OutlinedButton(onClick = onOpenFullScreenSettings, modifier = Modifier.weight(1f)) { PrivacyText("全屏权限") }
             }
         }
-        // 分组改名「课表」；小组件部分已搬到「外观与通知」，此处只留当前周次。
+        // 分组改名「课表」；小组件部分已搬到「我的」页，此处只留当前周次。
         PreviewSectionHeader("课表")
         PreviewCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -860,7 +733,7 @@ private fun SettingSwitch(
  * 会被自己的规则改写，连改哪个词都看不出来）。
  */
 @Composable
-private fun PrivacyRulesDialog(settings: AssistantSettings, onDismiss: () -> Unit) {
+internal fun PrivacyRulesDialog(settings: AssistantSettings, onDismiss: () -> Unit) {
     androidx.compose.runtime.CompositionLocalProvider(LocalPrivacyMode provides false) {
         val rules = PrivacyModeState.rules
         val titleMasked = PrivacyModeState.titleMasked
@@ -869,7 +742,7 @@ private fun PrivacyRulesDialog(settings: AssistantSettings, onDismiss: () -> Uni
             PrivacyModeState.updateRules(next)
             settings.privacyRules = encodePrivacyRules(next)
         }
-        AlertDialog(
+        AppDialog(
             onDismissRequest = onDismiss,
             title = { PrivacyText("隐私模式替换规则") },
             text = {
@@ -907,7 +780,7 @@ private fun PrivacyRulesDialog(settings: AssistantSettings, onDismiss: () -> Uni
                         thickness = 1.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f),
                     )
-                    // 排名星号也单列：它同样是整块遮蔽（不是换词表里的词）。
+                    // 排名整块隐藏也单列：它同样不是换词表里的词。
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             PrivacyText(
@@ -916,7 +789,7 @@ private fun PrivacyRulesDialog(settings: AssistantSettings, onDismiss: () -> Uni
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             PrivacyText(
-                                "只影响成绩页的 rank；点击可临时查看。",
+                                "只影响成绩页的 rank 与名次，开启后整块不显示。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1015,7 +888,7 @@ private fun PrivacyRulesDialog(settings: AssistantSettings, onDismiss: () -> Uni
                     onClick = {
                         PrivacyModeState.resetRules()
                         settings.privacyRules = encodePrivacyRules(DEFAULT_PRIVACY_RULES)
-                        // 恢复默认连标题替换、排名星号开关一起复位（resetRules 已置 true）。
+                        // 恢复默认连标题替换、排名隐藏开关一起复位（resetRules 已置 true）。
                         settings.privacyTitleMasked = true
                         settings.privacyRankMasked = true
                     },
@@ -1091,6 +964,8 @@ internal fun CoursewarePreviewPage(
     missingLocalIds: Set<String> = emptySet(),
     /**提示条出现时下载键临时上让（内容区底边就是底栏上沿，不需要长期留 146dp）。 */
     toastVisible: Boolean = false,
+    /** 应用内提示（走 ToastBar，避免系统 toast 遮住底栏）。 */
+    show: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     // 已下载标记每次重组从落盘记录读取（下载状态变化会触发重组，及时刷新）。
@@ -1121,6 +996,15 @@ internal fun CoursewarePreviewPage(
     // FAB 只有「一个都没选」时才置灰。
     val canDownload = selectedIds.isNotEmpty()
 
+    // 课件页下拉刷新：刷新课程列表；有已选课程时一并刷新这些课程的课件。
+    val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val pullState = rememberTwoStagePullRefresh(
+        refreshing = coursesLoading || coursewareLoading,
+        canPull = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+    ) {
+        onRefreshCourses()
+        if (selectedCourseIds.isNotEmpty()) onRefreshCourseware()
+    }
     // 进度区常驻页面顶部，与下方列表之间留 8dp，避免两张卡阴影相接看起来叠在一起。
     Column(
         Modifier.fillMaxSize(),
@@ -1136,14 +1020,18 @@ internal fun CoursewarePreviewPage(
             directoryActionLabel = "打开下载目录",
             onCheckLocalFiles = onCheckLocalFiles,
             onCancelDownload = onCancelDownload,
+            show = show,
         )
         Box(Modifier.fillMaxWidth().weight(1f)) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            // 底部留白，避免最后几项被悬浮下载键挡住。
-            contentPadding = PaddingValues(bottom = 84.dp),
+            state = listState,
+            modifier = Modifier.fillMaxSize().twoStagePull(pullState),
+            // 底部留白 = 底栏高度 + 悬浮下载键高度 + 间隙：FAB 抬到底栏上沿之后，
+            // 列表最后一项也要跟着上让，否则滚到底会被 FAB 压住。
+            contentPadding = PaddingValues(bottom = PageBottomPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+        item { TwoStagePullIndicator(pullState) }
         item {
             // 安卓窄屏适配：卡片内边距与控件尺寸整体收紧，列表替代横向 chips。
             PreviewCard(contentPadding = 11.dp, spacing = 7.dp) {
@@ -1471,10 +1359,11 @@ internal fun CoursewarePreviewPage(
         }
         // 右下角悬浮下载键：显示已勾选课件数，任何滚动位置都能点。
         // 下载中不再置灰，文案提示「追加下载」，新勾选的课件可作为新一批立即开下。
-        // FAB 与课表缩放条同一套底距规则 —— 平时贴右下角（12dp），
-        // 提示条（整屏通栏覆盖层）出现时才临时上让到 60dp。
+        // 底栏是浮在内容之上的覆盖层（NavBarHeight=86dp），FAB 必须抬到它上沿，
+        // 否则整个键埋进底栏渐变区、看不见也点不到。
+        // 与课表缩放条同一套账本：平时贴底栏上沿 + 10dp；提示条出现时再让到 56dp。
         val fabBottom by animateDpAsState(
-            targetValue = if (toastVisible) 60.dp else 12.dp,
+            targetValue = if (toastVisible) NavBarHeight + 56.dp else NavBarHeight + 10.dp,
             label = "downloadFabBottom",
         )
         ExtendedFloatingActionButton(
@@ -1509,6 +1398,8 @@ private fun DownloadProgressPanel(
     onCheckLocalFiles: () -> Unit = {},
     /**下载中态的「取消」：停掉尚未开始的课件并清理 .part 残片。 */
     onCancelDownload: () -> Unit = {},
+    /** 应用内提示（走 ToastBar，避免系统 toast 遮住底栏）。 */
+    show: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -1618,7 +1509,7 @@ private fun DownloadProgressPanel(
                             directoryAbsolutePath.ifBlank { directoryPath },
                         ),
                     )
-                    Toast.makeText(context, "已复制保存路径", Toast.LENGTH_SHORT).show()
+                    show("已复制保存路径")
                 },
             )
             Spacer(Modifier.height(4.dp))
@@ -1653,7 +1544,18 @@ internal fun ExamPreviewPage(
      */
     scheduleEntries: List<XmuScheduleEntry> = emptyList(),
 ) {
-    val exams = summary?.takeIf { it.termCode == selectedTerm }?.exams.orEmpty()
+    // 教务接口返回的是按课程走的顺序，不是时间顺序（会出现 1 月 7 日排在 12 月 28 日前面）。
+    // date 固定为 yyyy-MM-dd，字符串比较即时序，不用解析成日期。
+    val exams = remember(summary, selectedTerm) {
+        summary?.takeIf { it.termCode == selectedTerm }
+            ?.exams
+            ?.sortedWith(compareBy({ it.date }, { it.timeRange }))
+            .orEmpty()
+    }
+    // 自定义考试同理，按日期时间排。
+    val sortedCustomExams = remember(customExams) {
+        customExams.sortedWith(compareBy({ it.date }, { it.timeRange }))
+    }
     // 自定义考试独立成段，卡片样式与教务抓取项区分开。
     var editingCustom by remember { mutableStateOf<CustomExam?>(null) }
     var customDialogOpen by rememberSaveable { mutableStateOf(false) }
@@ -1664,7 +1566,19 @@ internal fun ExamPreviewPage(
     val sectionTimesFromSchedule = remember(sectionWindows) {
         sectionWindows != officialSectionWindows()
     }
-    LazyColumn(contentPadding = PaddingValues(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val pullState = rememberTwoStagePullRefresh(
+        refreshing = loading,
+        canPull = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+        onRefresh = onRefresh,
+    )
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize().twoStagePull(pullState),
+        contentPadding = PaddingValues(bottom = PageBottomPadding),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        item { TwoStagePullIndicator(pullState) }
         item {
             PreviewCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1703,9 +1617,9 @@ internal fun ExamPreviewPage(
             item { PreviewSectionHeader("教务考试安排", "${exams.size} 场") }
             items(exams) { exam -> PreviewExamCard(exam) }
         }
-        if (customExams.isNotEmpty()) {
-            item { PreviewSectionHeader("自定义安排", "${customExams.size} 场") }
-            items(customExams) { exam ->
+        if (sortedCustomExams.isNotEmpty()) {
+            item { PreviewSectionHeader("自定义安排", "${sortedCustomExams.size} 场") }
+            items(sortedCustomExams) { exam ->
                 PreviewCustomExamCard(
                     exam = exam,
                     onEdit = {
@@ -1889,7 +1803,7 @@ private fun CustomExamDialog(
         }
     }
 
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = {
             PrivacyText(

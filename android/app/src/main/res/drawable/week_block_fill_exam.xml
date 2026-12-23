@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--周课表小组件：考试块底色。淡暗红（App 内 examInk #8E1B1B，alpha 0x1E），
-    与课程块同一套圆角/内缩，靠色相区分「这是考试」。 -->
+<!--周课表小组件：考试块底色（浅色）。
+    v285 回滚到 alpha 叠色、无描边：v279 试过「不透明浅底 + 1dp 描边」与 App 内对齐，
+    但组件里的细描边在小格子上发脏，用户要求恢复原来的淡红半透明观感。
+    App 内课表格子的描边样式不受影响，这里只改组件。 -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
     android:insetLeft="1.5dp" android:insetRight="1.5dp"
     android:insetTop="1dp" android:insetBottom="1dp">
