@@ -304,6 +304,22 @@ private fun driveIqaEntry(
  * 找出「max-height 为 0、但内部内容比可见高度更高」的容器，把上限改成一屏高度。
  * 判据同时要求 overflow 会裁剪，避免误伤正常的折叠面板（那些一展开就自己改 max-height）。
  */
+/**
+ * 只向网页传值，不覆盖校方页面配色：把 App 深浅主题写进 html 的 data 属性、
+ * color-scheme 与 window 标记。网页或自有注入脚本想跟随就自己读，App 不注入 CSS。
+ */
+private fun themePushScript(dark: Boolean): String {
+    val mode = if (dark) "dark" else "light"
+    return "(function () {" +
+        "var h = document.documentElement;" +
+        "if (!h) return 'no-html';" +
+        "h.dataset.xmuTheme = '$mode';" +
+        "h.style.setProperty('color-scheme', '$mode');" +
+        "window.__xmuTheme = '$mode';" +
+        "return '$mode';" +
+        "})()"
+}
+
 private val UNCLAMP_JS = """
 (function () {
   var vh = window.innerHeight || 0;
@@ -441,6 +457,8 @@ internal class SiteWebViewBinding {
     var clearEvalEntry: () -> Unit = {}
     /** 原生覆盖界面是否开启：教评脚本注入时带上原生标记，HTML 面板不再创建。 */
     var nativeEval: () -> Boolean = { false }
+    /** App 当前深浅主题：只传给网页读取，不强制改网页配色。 */
+    var darkTheme: () -> Boolean = { false }
 
     fun update(
         url: () -> String,
@@ -457,6 +475,7 @@ internal class SiteWebViewBinding {
         isEvalEntryPending: () -> Boolean = { false },
         clearEvalEntry: () -> Unit = {},
         nativeEval: () -> Boolean = { false },
+        dark: () -> Boolean = { false },
     ) {
         currentUrl = url
         appUsername = username
@@ -472,6 +491,7 @@ internal class SiteWebViewBinding {
         this.isEvalEntryPending = isEvalEntryPending
         this.clearEvalEntry = clearEvalEntry
         this.nativeEval = nativeEval
+        darkTheme = dark
     }
 
     fun reset() = update({ WEB_START_URL }, { "" }, { "" }, { false }, { false }, null, {}, { _, _ -> }, {})
@@ -556,10 +576,12 @@ private fun createSiteWebView(ctx: Context, binding: SiteWebViewBinding): WebVie
                 // 在这里同步真实地址与前进后退状态，地址栏与返回键判断才跟得上。
                 if (!url.isNullOrBlank()) binding.onUrlChanged(url)
                 binding.onHistoryChanged(view.canGoBack(), view.canGoForward())
+                view.evaluateJavascript(themePushScript(binding.darkTheme()), null)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 binding.onPageReady()
+                view.evaluateJavascript(themePushScript(binding.darkTheme()), null)
                 if (!url.isNullOrBlank()) binding.onUrlChanged(url)
                 binding.onHistoryChanged(view.canGoBack(), view.canGoForward())
                 // 教评系统页面：从菜单进入时先自动走「评课页 + 厦大账号登录」，完成后注入教评助手；
@@ -687,6 +709,8 @@ internal fun WebSitesPage(
     show: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
+    // 只传值：把 App 主题交给网页读取，不注入 CSS 覆盖校方页面配色。
+    val darkTheme = LocalXmuDarkTheme.current
     // 摄像头 / 定位：全部站点都按用户口径放开，但仍走一次系统运行时授权。
     var pendingCameraRequest by remember { mutableStateOf<PermissionRequest?>(null) }
     var pendingGeoRequest by remember { mutableStateOf<Pair<String, GeolocationPermissions.Callback>?>(null) }
@@ -798,8 +822,18 @@ internal fun WebSitesPage(
             isEvalEntryPending = { evalEntryPending },
             clearEvalEntry = { evalEntryPending = false },
             nativeEval = { evalOverlayOpen },
+            dark = { darkTheme },
         )
     }
+    // 主题切换后不用重载网页，重推一次值即可。
+    LaunchedEffect(darkTheme, webView) {
+        webView?.evaluateJavascript(themePushScript(darkTheme), null)
+    }
+    // 教评助手原生遮盖层只在教评域显示：外部跳转（点测试进网站页）或切到非教评地址时自动关闭。
+    LaunchedEffect(currentUrl, evalOverlayOpen) {
+        if (evalOverlayOpen && !isIqaHost(currentUrl)) evalOverlayOpen = false
+    }
+
     fun load(target: String) {
         // loadUrl 不经过 shouldOverrideUrlLoading，这里也要做一次 http→https 升级，
         // 否则恢复出来的旧地址（http://ids...）会被安全策略拦成错误页。
@@ -1174,7 +1208,7 @@ internal fun WebSitesPage(
 
     DisposableEffect(Unit) {
         // WebView 的销毁交给 AndroidView 的 onRelease（重建时会先释放旧实例）。
-        onDispose { webView = null }
+        onDispose { webView = null; evalOverlayOpen = false }
     }
 
     if (idsAccountOpen) {

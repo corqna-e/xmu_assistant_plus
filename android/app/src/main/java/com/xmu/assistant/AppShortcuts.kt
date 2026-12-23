@@ -28,7 +28,7 @@ internal object AppShortcuts {
             .getOrNull() ?: return
         val settings = runCatching { AssistantSettings(context) }.getOrNull() ?: return
         val rollcall = settings.rollcall()
-        val enabled = rollcall.autoAnswerNumber || rollcall.autoAnswerRadar
+        val enabled = rollcall.autoAnswerRadar
         val shortcut = ShortcutInfo.Builder(context, TOGGLE_ID)
             .setShortLabel(
                 context.getString(

@@ -222,6 +222,7 @@ class RollcallMonitorService : Service() {
                         radarCoordinateProvider = { event ->
                             coordinateStore.preferredFor(event.courseId, event.courseTitle)
                         },
+                        radarJitter5m = settings.rollcall().radarJitter5m,
                     )
                     // 同一轮详情 GET 同时供进度门槛、本人状态和数字码使用。
                     if (!firstPollSettled) awaitNetworkAvailable(token, settings)
@@ -366,6 +367,8 @@ class RollcallMonitorService : Service() {
         event: RollcallEvent,
         notify: NotificationSettings = AssistantSettings(this).notifications(),
     ): Boolean {
+        // 签到提醒偏好关时不发任何提醒；抓到签到才谈得上提醒，与自动签到状态无关。
+        if (!AssistantSettings(this).rollcallReminderEnabled) return false
         val actionUrl = "xmurollcall://rollcall/${event.id}"
         val pendingIntent = PendingIntent.getActivity(
             this,

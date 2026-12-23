@@ -50,8 +50,9 @@ data class NotificationSettings(
 
 data class RollcallSettings(
     val pollIntervalSeconds: Int = 30,
-    val autoAnswerNumber: Boolean = false,
     val autoAnswerRadar: Boolean = false,
+    /** 自动雷达签到提交坐标的 5 米内随机波动，默认开；手动签到不使用。 */
+    val radarJitter5m: Boolean = true,
     val waitBeforeAnswerMode: String = WAIT_BEFORE_ANSWER_NONE,
     val waitBeforeAnswerCount: Int = 5,
     val waitBeforeAnswerPercent: Int = 15,

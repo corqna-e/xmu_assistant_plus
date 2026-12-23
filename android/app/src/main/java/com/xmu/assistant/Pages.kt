@@ -1016,7 +1016,6 @@ fun StrategyPage(
     // 自动签到两开关：首页的自动签到开关会改写同一份 RollcallSettings，本地副本
     // 必须能跟随，否则回到本页按「确认更改」会把刚开启的自动签到静默写回
     // （修复机理见 rememberSyncedBoolean 的注释）。
-    val number = rememberSyncedBoolean(current.autoAnswerNumber)
     val radar = rememberSyncedBoolean(current.autoAnswerRadar)
     var waitMode by rememberSyncedText(current.waitBeforeAnswerMode)
     var waitCount by rememberSyncedText(current.waitBeforeAnswerCount.toString())
@@ -1029,7 +1028,7 @@ fun StrategyPage(
     val intervalInvalid = !pollIntervalSecondsValid(interval)
     val waitInputError = strategyWaitInputError(waitMode, waitCount, waitPercent)
     val hasUnsavedRollcallChanges = interval != current.pollIntervalSeconds.toString() ||
-        number.value != current.autoAnswerNumber || radar.value != current.autoAnswerRadar ||
+        radar.value != current.autoAnswerRadar ||
         waitMode != current.waitBeforeAnswerMode || waitCount != current.waitBeforeAnswerCount.toString() ||
         waitPercent != current.waitBeforeAnswerPercent.toString()
     // 校准按钮范围：官方校历表内学期用真实周数（18/19），表外学期按 19 兜底，
@@ -1063,10 +1062,9 @@ fun StrategyPage(
             },
         )
         PrivacyText(
-            "这里可分别选择自动处理类型；保存后会与首页快捷开关同步。首页快捷开关会同时开启或关闭数字、雷达签到。",
+            "这里可分别选择自动处理类型；保存后会与首页快捷开关同步。首页快捷开关会开启或关闭雷达签到。",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        ToggleRow("数字签到自动处理", number.value) { number.value = it }
         ToggleRow("雷达签到自动处理", radar.value) { radar.value = it }
         PrivacyText("自动处理时机", fontWeight = FontWeight.Bold)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1115,7 +1113,6 @@ fun StrategyPage(
                 if (waitMode == WAIT_BEFORE_ANSWER_PERCENT && percent !in 1..100) return@Button
                 val saved = RollcallSettings(
                     pollIntervalSeconds = (interval.toIntOrNull() ?: 30).coerceIn(1, 300),
-                    autoAnswerNumber = number.value,
                     autoAnswerRadar = radar.value,
                     waitBeforeAnswerMode = waitMode,
                     waitBeforeAnswerCount = count.coerceAtLeast(1),

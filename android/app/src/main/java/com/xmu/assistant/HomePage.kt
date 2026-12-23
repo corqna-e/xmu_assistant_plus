@@ -111,7 +111,7 @@ fun HomePage(
     val monitorErrorVisible = monitorFailureCount > 0 &&
         monitorLastError.ifBlank { "最近检查失败，请检查网络与后台设置。" } !in dismissedErrors
     val rollcallErrorVisible = rollcallError.isNotBlank() && rollcallError !in dismissedErrors
-    val autoEnabled = rollcallSettings.autoAnswerNumber || rollcallSettings.autoAnswerRadar
+    val autoEnabled = rollcallSettings.autoAnswerRadar
     // v213：自动刷新全部下线，首页「当前签到」不再自己更新，行尾给一个手动刷新，
     // 避免这一行长期停在登录那一刻的数据上。
     val rollcallRefresh: @Composable () -> Unit = {
@@ -140,20 +140,10 @@ fun HomePage(
             ),
             showConnection = false,
         )
-        // 当前签到（用户草图）：有进行中的签到才出现，上块放课程与类型，底条写「当前」。
-        // 整卡可点，直接进签到情况页处理。
-        if (loggedIn && activeRollcall != null) {
-            CurrentRollcallCard(
-                courseTitle = activeRollcall.courseTitle,
-                type = activeRollcall.type,
-                moreCount = (currentRollcalls.size - 1).coerceAtLeast(0),
-                onClick = { onNavigate("签到情况") },
-            )
-        }
         if (loggedIn) {
             // v216：监控卡 + 自动签到卡合并为一张「签到卡」（草案 2.2 定稿形态）。
-            // 自上而下：签到状态（渐变头部）→ 签到提醒开关 → 自动签到开关
-            // → 当前签到行 → 前往签到／签到策略。
+            // 自上而下：自动签到开关 → 正在签到科目卡（常驻）→ 前往签到／签到策略。
+            // 签到提醒开关已移到「设置 → 签到设置」，与自动签到不再有显示依赖。
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = AppCardShape,
@@ -162,28 +152,17 @@ fun HomePage(
                 tonalElevation = 0.dp,
             ) {
                 Column(Modifier.fillMaxWidth()) {
-                    // 不再单独起标题行：状态并进「签到提醒」的副标题，
-                    // 卡片一进来就是可操作的两行开关。
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
+                        // 自动签到不再依赖签到提醒开关而显示，始终常驻。
                         HomeSwitchRow(
-                            title = "签到提醒",
-                            subtitle = if (monitorRunning) "运行中 · 最近检查 $monitorLastCheck" else "关闭时不会检查课堂签到",
-                            checked = monitorRunning,
-                            enabled = !monitorTransitionInProgress && !accountTransitionInProgress,
-                            onCheckedChange = { on -> if (on) onStartMonitor() else onStopMonitor() },
+                            title = "自动签到",
+                            subtitle = homeAutoAnswerSummary(rollcallSettings),
+                            checked = autoEnabled,
+                            enabled = !accountTransitionInProgress,
+                            onCheckedChange = onAutoChanged,
                         )
-                        // 自动签到依赖签到提醒，提醒关闭时这一行（含未生效提示）整行不显示。
-                        if (monitorRunning) {
-                            HomeSwitchRow(
-                                title = "自动签到",
-                                subtitle = homeAutoAnswerSummary(rollcallSettings),
-                                checked = autoEnabled,
-                                enabled = !accountTransitionInProgress,
-                                onCheckedChange = onAutoChanged,
-                            )
-                        }
                         if (monitorErrorVisible) {
                             val text = monitorLastError.ifBlank { "最近检查失败，请检查网络与后台设置。" }
                             RefreshStateBanner(
@@ -195,14 +174,13 @@ fun HomePage(
                                 onDismiss = { dismissError(text) },
                             )
                         }
-                        val current = currentRollcalls.firstOrNull()
-                        if (current == null) {
-                            if (rollcallLoading) {
-                                StatusRow("当前签到", "正在读取…", trailing = rollcallRefresh)
-                            } else if (rollcallUpdatedAtMillis > 0L && rollcallError.isBlank()) {
-                                StatusRow("当前签到", "暂无进行中的签到", trailing = rollcallRefresh)
-                            }
-                        }
+                        // 正在签到科目卡常驻：无进行中签到时显示空态，位置固定在自动签到与两个按钮之间。
+                        CurrentRollcallCard(
+                            courseTitle = activeRollcall?.courseTitle,
+                            type = activeRollcall?.type.orEmpty(),
+                            moreCount = (currentRollcalls.size - 1).coerceAtLeast(0),
+                            onClick = { onNavigate("签到情况") },
+                        )
                         if (rollcallErrorVisible) {
                             RefreshStateBanner(
                                 loading = false,
@@ -365,11 +343,12 @@ private fun HomeToolCard(
  */
 @Composable
 private fun CurrentRollcallCard(
-    courseTitle: String,
+    courseTitle: String?,
     type: String,
     moreCount: Int,
     onClick: () -> Unit,
 ) {
+    val hasActive = !courseTitle.isNullOrBlank()
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().clip(AppCardShape),
@@ -387,15 +366,15 @@ private fun CurrentRollcallCard(
                     .padding(horizontal = 16.dp, vertical = 18.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    PrivacyText(type, style = MaterialTheme.typography.labelMedium, color = Color(0xFFCFE2F5))
+                    PrivacyText(if (hasActive) type else "当前签到", style = MaterialTheme.typography.labelMedium, color = Color(0xFFCFE2F5))
                     PrivacyText(
-                        courseTitle,
+                        if (hasActive) courseTitle.orEmpty() else "暂无进行中的签到",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 2,
                     )
-                    if (moreCount > 0) {
+                    if (hasActive && moreCount > 0) {
                         PrivacyText(
                             "另有 $moreCount 项进行中",
                             style = MaterialTheme.typography.bodySmall,
@@ -449,12 +428,9 @@ private fun HomeSwitchRow(
     }
 }
 
-internal fun autoAnswerTypeSummary(settings: RollcallSettings): String = when {
-    settings.autoAnswerNumber && settings.autoAnswerRadar -> "数字与雷达"
-    settings.autoAnswerNumber -> "仅数字"
-    settings.autoAnswerRadar -> "仅雷达"
-    else -> "仅提醒"
-}
+internal fun autoAnswerTypeSummary(settings: RollcallSettings): String =
+    if (settings.autoAnswerRadar) "仅雷达" else "仅提醒"
+
 
 internal fun waitBeforeAnswerSummary(settings: RollcallSettings): String = when (settings.waitBeforeAnswerMode) {
     WAIT_BEFORE_ANSWER_COUNT -> "达到 ${settings.waitBeforeAnswerCount} 人"
@@ -513,7 +489,7 @@ private fun CompactPillButton(
 }
 
 internal fun toggleAllAutoAnswer(settings: RollcallSettings, enabled: Boolean): RollcallSettings =
-    settings.copy(autoAnswerNumber = enabled, autoAnswerRadar = enabled)
+    settings.copy(autoAnswerRadar = enabled)
 
 @Composable
 private fun HomeShortcut(title: String, subtitle: String, modifier: Modifier, onClick: () -> Unit) {

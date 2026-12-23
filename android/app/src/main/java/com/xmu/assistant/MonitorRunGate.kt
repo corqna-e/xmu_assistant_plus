@@ -182,7 +182,6 @@ internal fun processRollcallMonitorPoll(
     for (event in pendingEvents) {
         if (event.id in completedIds) continue
         val autoEnabled = when (event.type) {
-            "数字签到" -> settings.autoAnswerNumber
             "雷达签到" -> settings.autoAnswerRadar
             else -> false
         }

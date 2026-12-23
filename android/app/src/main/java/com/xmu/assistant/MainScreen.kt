@@ -538,8 +538,8 @@ internal fun MainScreen(
         return true
     }
     // 自动签到的唯一写入口：首页卡片开关与长按图标快捷方式共用，行为不会两处漂移。
-    // stopMonitorWhenDisabled 仅快捷方式用 —— 它的语义是「开关自动签到的同时启闭监控」，
-    // 而首页开关按原设计只改策略、保留签到提醒。
+    // 自动签到开会自动开签到提醒；提醒关会自动关自动签到（见下方 onReminderChanged 接线）。
+    // stopMonitorWhenDisabled 仅快捷方式用，语义是「关自动签到的同时停掉监控」。
     fun applyAutoAnswer(enabled: Boolean, stopMonitorWhenDisabled: Boolean = false) {
         val next = toggleAllAutoAnswer(rollcallSettings, enabled)
         setRollcallSettings(next)
@@ -548,21 +548,16 @@ internal fun MainScreen(
         AppShortcuts.update(activity)
         when {
             enabled -> {
-                if (!monitorRunning) {
-                    val started = startMonitor(toastOnStarted = false)
-                    show(
-                        if (started) "已开启自动签到 · 已自动启动签到提醒"
-                        else "已开启数字和雷达自动处理"
-                    )
-                } else {
-                    show("已开启数字和雷达自动处理")
-                }
+                // 自动签到开自动开提醒；服务没跑则顺带启动，只在启动时提示一次。
+                settings.rollcallReminderEnabled = true
+                val started = if (!monitorRunning) startMonitor(toastOnStarted = false) else true
+                show(if (started) "已开启自动签到 · 已自动开启签到提醒" else "已开启雷达自动处理")
             }
             stopMonitorWhenDisabled && monitorRunning -> {
                 show("已关闭自动签到，正在停止签到提醒")
                 homeActions.onStopMonitor(monitor.monitorTransitionInProgress, monitor.monitorTransitionId)
             }
-            else -> show("已关闭数字和雷达自动处理，仍会保留签到提醒")
+            else -> show("已关闭雷达自动处理，仍会保留签到提醒")
         }
     }
     // 长按图标「自动签到」快捷方式：进 App 后按当前状态取反执行。
@@ -577,7 +572,7 @@ internal fun MainScreen(
             show("请先登录，再开启自动签到")
             return@LaunchedEffect
         }
-        val autoOn = rollcallSettings.autoAnswerNumber || rollcallSettings.autoAnswerRadar
+        val autoOn = rollcallSettings.autoAnswerRadar
         applyAutoAnswer(enabled = !autoOn, stopMonitorWhenDisabled = true)
     }
     val radarCoordinateStore = remember(activity) { RadarCoordinateStore(activity) }
@@ -1400,6 +1395,27 @@ internal fun MainScreen(
                                             onOpenManualWeek = { onModuleEntered(Page.CURRENT_WEEK) },
                                             onOpenCourseCoordinates = { onModuleEntered(Page.COURSE_LOCATION) },
                                             onOpenAutoSignInStrategy = { onModuleEntered(Page.AUTO_ANSWER) },
+                                            onReminderChanged = { on ->
+                                                settings.rollcallReminderEnabled = on
+                                                if (on) {
+                                                    show("已开启签到提醒")
+                                                } else {
+                                                    val autoOn = rollcallSettings.autoAnswerRadar
+                                                    if (autoOn) {
+                                                        val next = toggleAllAutoAnswer(rollcallSettings, false)
+                                                        setRollcallSettings(next)
+                                                        settings.saveRollcall(next)
+                                                        AppShortcuts.update(activity)
+                                                    }
+                                                    if (monitorRunning) {
+                                                        homeActions.onStopMonitor(
+                                                            monitor.monitorTransitionInProgress,
+                                                            monitor.monitorTransitionId,
+                                                        )
+                                                    }
+                                                    show(if (autoOn) "已关闭签到提醒 · 已自动关闭自动签到" else "已关闭签到提醒")
+                                                }
+                                            },
                                         )
                                         // 原「设置」页两张自动签到卡片合并成的三级界面。
                                         Page.AUTO_ANSWER -> AutoSignInStrategyPage(

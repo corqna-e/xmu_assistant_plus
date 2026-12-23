@@ -15,7 +15,7 @@ package com.xmu.assistant
  *score_records_json / score_updated_at_millis / academic_cache_json /
  *schedule_cache_json / theme_mode / poll_interval_seconds /
  *monitor_desired / monitor_last_check_millis / monitor_last_error /
- *monitor_consecutive_failures / auto_answer_number / auto_answer_radar /
+ *monitor_consecutive_failures / auto_answer_radar / radar_jitter_5m /
  *wait_before_answer_mode / wait_before_answer_count / wait_before_answer_percent /
  *auto_login_policy / exam_reminder_enabled / exam_reminder_advance_minutes /
  *exam_reminder_full_screen / notify_system / notify_pushplus /

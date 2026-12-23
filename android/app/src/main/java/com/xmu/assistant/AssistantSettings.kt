@@ -338,6 +338,11 @@ class AssistantSettings private constructor(
         get() = prefs.getBoolean("monitor_desired", false)
         set(value) = prefs.edit().putBoolean("monitor_desired", value).apply()
 
+    /** 「签到提醒」偏好：只决定是否发提醒，初值 true；不因此自动启动前台服务（服务仍由 monitorDesired 决定）。 */
+    var rollcallReminderEnabled: Boolean
+        get() = prefs.getBoolean("rollcall_reminder_enabled", true)
+        set(value) = prefs.edit().putBoolean("rollcall_reminder_enabled", value).apply()
+
     var monitorLastCheckMillis: Long
         get() = prefs.getLong("monitor_last_check_millis", 0L)
         set(value) = prefs.edit().putLong("monitor_last_check_millis", value).apply()
@@ -377,8 +382,8 @@ class AssistantSettings private constructor(
 
     fun rollcall(): RollcallSettings = RollcallSettings(
         pollIntervalSeconds = prefs.getInt("poll_interval_seconds", 30).coerceIn(1, 300),
-        autoAnswerNumber = prefs.getBoolean("auto_answer_number", false),
         autoAnswerRadar = prefs.getBoolean("auto_answer_radar", false),
+        radarJitter5m = prefs.getBoolean("radar_jitter_5m", true),
         waitBeforeAnswerMode = prefs.getString("wait_before_answer_mode", WAIT_BEFORE_ANSWER_NONE)
             .takeIf { it in setOf(WAIT_BEFORE_ANSWER_NONE, WAIT_BEFORE_ANSWER_COUNT, WAIT_BEFORE_ANSWER_PERCENT) }
             ?: WAIT_BEFORE_ANSWER_NONE,
@@ -389,8 +394,8 @@ class AssistantSettings private constructor(
     fun saveRollcall(settings: RollcallSettings) {
         prefs.edit()
             .putInt("poll_interval_seconds", settings.pollIntervalSeconds.coerceIn(1, 300))
-            .putBoolean("auto_answer_number", settings.autoAnswerNumber)
             .putBoolean("auto_answer_radar", settings.autoAnswerRadar)
+            .putBoolean("radar_jitter_5m", settings.radarJitter5m)
             .putString(
                 "wait_before_answer_mode",
                 settings.waitBeforeAnswerMode.takeIf {

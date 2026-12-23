@@ -516,7 +516,7 @@ private fun ChannelHeader(icon: Int, title: String, subtitle: String, checked: B
 }
 
 /**
- *原「设置」页「自动签到策略」分组的两张卡片（轮询间隔 + 数字/雷达签到、
+ *原「设置」页「自动签到策略」分组的两张卡片（轮询间隔 + 雷达签到、
  * 自动处理时机）合并为独立三级界面。状态与保存逻辑原样搬迁：改动后
  * 点「保存设置更改」才落盘，否则保持原值。
  */
@@ -527,8 +527,9 @@ internal fun AutoSignInStrategyPage(
     onSaved: (RollcallSettings) -> Unit,
 ) {
     var interval by rememberSaveable { mutableStateOf(current.pollIntervalSeconds.toString()) }
-    var number by rememberSaveable { mutableStateOf(current.autoAnswerNumber) }
     var radar by rememberSaveable { mutableStateOf(current.autoAnswerRadar) }
+    // 5 米随机波动默认开：只作用于自动雷达签到，手动签到不生效。
+    var jitter by rememberSaveable { mutableStateOf(current.radarJitter5m) }
     var waitMode by rememberSaveable { mutableStateOf(current.waitBeforeAnswerMode) }
     // 人数/比例必须可编辑：此前只保存模式，阈值一直被 current 覆盖，改了也不生效。
     var waitCount by rememberSaveable { mutableStateOf(current.waitBeforeAnswerCount.toString()) }
@@ -542,8 +543,8 @@ internal fun AutoSignInStrategyPage(
         PreviewSectionHeader("自动签到策略", "已保存")
         PreviewCard {
             OutlinedTextField(interval, { interval = it.filter(Char::isDigit) }, label = { PrivacyText("轮询间隔（秒）") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-            SettingSwitch("数字签到", "自动处理", number) { number = it }
             SettingSwitch("雷达签到", "使用课程坐标自动处理", radar) { radar = it }
+            SettingSwitch("位置随机波动（5 米）", "自动雷达签到时对提交坐标做 5 米内随机波动，手动签到不生效", jitter) { jitter = it }
         }
         PreviewCard {
             PrivacyText("自动处理时机", fontWeight = FontWeight.Bold)
@@ -581,8 +582,8 @@ internal fun AutoSignInStrategyPage(
                     if (countInvalid || percentInvalid) return@Button
                     val next = current.copy(
                         pollIntervalSeconds = (interval.toIntOrNull() ?: 30).coerceIn(1, 300),
-                        autoAnswerNumber = number,
                         autoAnswerRadar = radar,
+                        radarJitter5m = jitter,
                         waitBeforeAnswerMode = waitMode,
                         waitBeforeAnswerCount = (countValue ?: current.waitBeforeAnswerCount).coerceAtLeast(1),
                         waitBeforeAnswerPercent = (percentValue ?: current.waitBeforeAnswerPercent).coerceIn(1, 100),
@@ -612,12 +613,15 @@ internal fun StrategyPreviewPage(
     onOpenCourseCoordinates: () -> Unit = {},
     // 自动签到策略收进设置页，作为三级界面（原两张卡片合并）。
     onOpenAutoSignInStrategy: () -> Unit = {},
+    onReminderChanged: (Boolean) -> Unit = {},
 ) {
     var reminderEnabled by rememberSaveable { mutableStateOf(examReminder.enabled) }
     var fullScreen by rememberSaveable { mutableStateOf(examReminder.fullScreenEnabled) }
     val week by rememberSaveable(termCode) { mutableStateOf(settings.manualAcademicWeek(termCode)) }
     // 监控策略：服务内时段自查的开关（课表为空时无法判断，会退化成全程检查）。
     var autoMonitor by rememberSaveable { mutableStateOf(settings.autoMonitorWindow) }
+    // 「签到提醒」从首页移入签到设置：只决定是否发提醒，初值 true；与时段待机是两个独立开关。
+    var reminderOn by rememberSaveable { mutableStateOf(settings.rollcallReminderEnabled) }
     // 把「时段限制到底生不生效」直接显示出来——旧版课表读错数据源，用户看到开关开着却全天轮询。
     val context = LocalContext.current
     var scheduleEntryCount by remember { mutableStateOf<Int?>(null) }
@@ -653,11 +657,17 @@ internal fun StrategyPreviewPage(
         // 原「自动签到策略」的两张卡片已合并进三级界面，二级页只留入口；
         // 按用户要求，本入口与「课程坐标」同归「签到设置」分组。
         PreviewSectionHeader("签到设置")
+        PreviewCard {
+            SettingSwitch("签到提醒", "抓到进行中的签到时提醒", reminderOn) { enabled ->
+                reminderOn = enabled
+                onReminderChanged(enabled)
+            }
+        }
         PreviewCard(onClick = onOpenAutoSignInStrategy) {
             PreviewListRow(
                 icon = R.drawable.ic_nav_check,
                 title = "自动签到策略",
-                subtitle = "轮询间隔 · 数字/雷达签到 · 自动处理时机",
+                subtitle = "轮询间隔 · 雷达签到 · 自动处理时机",
             )
         }
         PreviewCard(onClick = onOpenCourseCoordinates) {

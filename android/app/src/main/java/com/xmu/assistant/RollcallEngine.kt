@@ -4,6 +4,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
 
 private val defaultRollcallAnswerTransport: QueryHttpTransport by lazy {
     // 签到 PUT 的响应可能丢失；关闭 OkHttp 的连接失败自动重放，确保引擎每次
@@ -18,6 +23,8 @@ class RollcallEngine internal constructor(
     private val statusTransport: QueryHttpTransport = OkHttpQueryTransport(),
     private val answerTransport: QueryHttpTransport = defaultRollcallAnswerTransport,
     private val radarCoordinateProvider: ((RollcallEvent) -> RadarCoordinate?)? = null,
+    /** 仅自动雷达签到使用：监控服务注入 true，手动签到入口保持 false。 */
+    private val radarJitter5m: Boolean = false,
 ) {
     private val baseUrl = "https://lnt.xmu.edu.cn"
     private val numberCodeLookup = RollcallNumberCodeLookup(cookieHeader, statusTransport)
@@ -220,10 +227,17 @@ class RollcallEngine internal constructor(
     internal fun answerRadarAt(rollcallId: String, coordinate: RadarCoordinate): Boolean {
         lastRadarFailure = null
         lastRadarRejectedCode = null
+        // 坐标来源不限（课程坐标或现场采点），只要走自动路径就做 5 米内随机波动；
+        // 手动签到入口不注入该开关，提交原坐标。
+        val (lat, lon) = if (radarJitter5m) {
+            jitterRadarCoordinate(coordinate.latitude, coordinate.longitude)
+        } else {
+            coordinate.latitude to coordinate.longitude
+        }
         val reply = try {
             putRadarAnswer(
                 "$baseUrl/api/rollcall/$rollcallId/answer",
-                radarPayload(coordinate.latitude, coordinate.longitude),
+                radarPayload(lat, lon),
             )
         } catch (_: IOException) {
             lastRadarFailure = "雷达签到失败：网络回执未收到，提交结果未知；请核实本人记录"
@@ -359,6 +373,23 @@ internal class RollcallAnswerRejectedException(
 
 internal class RollcallAnswerUncertainException(val responseCode: Int) :
     IllegalStateException("数字签到提交结果未知：平台返回 $responseCode")
+
+/**
+ * 自动雷达签到的 5 米内圆盘均匀随机波动：按纬度 1 度约 111320 米换算，
+ * 经度按所在纬度收缩。纯函数便于核对半径不超 5 米；手动签到不调用。
+ */
+internal fun jitterRadarCoordinate(
+    latitude: Double,
+    longitude: Double,
+    radiusMeters: Double = 5.0,
+): Pair<Double, Double> {
+    val angle = Random.nextDouble(0.0, 2.0 * PI)
+    val distance = radiusMeters * sqrt(Random.nextDouble())
+    val dLat = distance * cos(angle) / 111320.0
+    val lonScale = cos(Math.toRadians(latitude)).coerceAtLeast(1e-6)
+    val dLon = distance * sin(angle) / (111320.0 * lonScale)
+    return (latitude + dLat) to (longitude + dLon)
+}
 
 fun radarPayload(lat: Double, lon: Double, deviceId: String = UUID.randomUUID().toString()): JSONObject = JSONObject()
     .put("accuracy", 35)
