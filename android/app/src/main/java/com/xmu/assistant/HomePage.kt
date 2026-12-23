@@ -105,6 +105,8 @@ fun HomePage(
     // 弹窗开关用普通 remember：首页被 PageStateHost 缓存，rememberSaveable 会让
     // 「离开再回来」时弹窗凭空复现（与「使用指南退不出去」同一类坑）。
     var agendaSheetOpen by remember { mutableStateOf(false) }
+    // 首页测试开关：三种模式共用的成功动画预览，播完自动复位。
+    var successAnimPreview by remember { mutableStateOf(false) }
     fun dismissError(text: String) {
         dismissedErrors = ArrayList(dismissedErrors).apply { add(text) }
     }
@@ -157,11 +159,19 @@ fun HomePage(
                     ) {
                         // 自动签到不再依赖签到提醒开关而显示，始终常驻。
                         HomeSwitchRow(
-                            title = "自动签到",
+                            title = "自动签到（雷达）",
                             subtitle = homeAutoAnswerSummary(rollcallSettings),
                             checked = autoEnabled,
                             enabled = !accountTransitionInProgress,
                             onCheckedChange = onAutoChanged,
+                        )
+                        // 首页测试开关：先用来预览三种模式共用的签到成功动画。
+                        HomeSwitchRow(
+                            title = "测试成功动画",
+                            subtitle = "预览签到成功动画",
+                            checked = successAnimPreview,
+                            enabled = true,
+                            onCheckedChange = { successAnimPreview = it },
                         )
                         if (monitorErrorVisible) {
                             val text = monitorLastError.ifBlank { "最近检查失败，请检查网络与后台设置。" }
@@ -307,6 +317,13 @@ fun HomePage(
             onDismiss = { agendaSheetOpen = false },
         )
     }
+
+    // 三种模式共用的成功动画：本轮先由首页测试开关触发，后续数字/雷达/协助签到直接复用。
+    RollcallSuccessAnimation(
+        visible = successAnimPreview,
+        subtitle = "数字 / 雷达 / 协助签到共用",
+        onFinished = { successAnimPreview = false },
+    )
 }
 
 @Composable
@@ -362,39 +379,27 @@ private fun CurrentRollcallCard(
                 Modifier.fillMaxWidth()
                     .padding(10.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(AppHeaderBrush)
+                    // 旧版灰蓝纯色（v130 起课程色板第一档 #8EA9BE），不再用 AppHeaderBrush 渐变。
+                    .background(Color(0xFF8EA9BE))
                     .padding(horizontal = 16.dp, vertical = 18.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    PrivacyText(if (hasActive) type else "当前签到", style = MaterialTheme.typography.labelMedium, color = Color(0xFFCFE2F5))
+                    PrivacyText(if (hasActive) type else "当前签到", style = MaterialTheme.typography.labelMedium, color = Color(0xFF24384C))
                     PrivacyText(
                         if (hasActive) courseTitle.orEmpty() else "暂无进行中的签到",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = Color(0xFF16283F),
                         maxLines = 2,
                     )
                     if (hasActive && moreCount > 0) {
                         PrivacyText(
                             "另有 $moreCount 项进行中",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFEAF2FB),
+                            color = Color(0xFF33485E),
                         )
                     }
                 }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PrivacyText("当前", fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                PrivacyText(
-                    "前往处理",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = themePrimary(),
-                    fontWeight = FontWeight.Bold,
-                )
             }
         }
     }
