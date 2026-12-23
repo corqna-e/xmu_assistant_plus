@@ -306,6 +306,8 @@ internal fun MainScreen(
     var homeworkRefreshSeq by rememberSaveable { mutableIntStateOf(0) }
     // 首页「教评助手」→ 网站页自动进入评课页（未登录点厦大账号登录并注入脚本）。
     var evalOpenSeq by rememberSaveable { mutableIntStateOf(0) }
+    // 底栏「网站」键在网站页重入：通知 WebSitesPage 关掉教评覆盖层、回网页页。
+    var webReenterSeq by rememberSaveable { mutableIntStateOf(0) }
     // 一级页顶栏收缩进度：课表自带滚动容器主动上报，其余一级页在共享滚动分支里采样。
     // 切页即归零，避免带着上一页的收起态进新页。
     val headerProgress = remember { mutableFloatStateOf(0f) }
@@ -648,7 +650,10 @@ internal fun MainScreen(
             if (CoursewareStorage.openFolder(activity)) return
             show("请在文件管理器里进入：${CoursewareStorage.describe()}")
         }
-        val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        // 网站页的 WebView 换成带窗口令牌的上下文后，网页输入框调起输入法会让
+        // Compose 的 ime insets 变可见；v373 下该 insets 不参与分发，底栏始终显示。
+        // 这里让网站页维持 v373 口径，避免键盘弹起瞬间底栏消失。
+        val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0 && page != Page.WEBSITES
         val dark = LocalXmuDarkTheme.current
         DisposableEffect(activity, dark) {
             val bars = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark }
@@ -784,6 +789,7 @@ internal fun MainScreen(
                                     requestedUrl = webOpenUrl,
                                     requestedSeq = webOpenSeq,
                                     evalEntrySeq = evalOpenSeq,
+                                    reenterSeq = webReenterSeq,
                                     show = show,
                                 )
                             }
@@ -1560,10 +1566,16 @@ internal fun MainScreen(
                         highlight = navSection,
                         notificationSettings = notificationSettings,
                         downloadingCount = downloadingCount,
-                        onSelected = onModuleEntered,
+                        onSelected = { target ->
+                            if (target == Page.WEBSITES && page == Page.WEBSITES) webReenterSeq += 1
+                            onModuleEntered(target)
+                        },
                         homeworkDueCount = homework.openCount,
                         // 圆钮左侧 = 「-1 屏」网站入口；站内时它自己显示选中态。
-                        onOpenWebSites = { onModuleEntered(Page.WEBSITES) },
+                        onOpenWebSites = {
+                            if (page == Page.WEBSITES) webReenterSeq += 1
+                            onModuleEntered(Page.WEBSITES)
+                        },
                     )
                 }
             }

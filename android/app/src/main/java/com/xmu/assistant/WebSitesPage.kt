@@ -2,16 +2,26 @@ package com.xmu.assistant
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.os.Message
 import android.os.SystemClock
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebChromeClient.FileChooserParams
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -272,6 +282,7 @@ private fun driveIqaEntry(
         when (state) {
             "eval" -> {
                 binding.clearEvalEntry()
+                if (!binding.nativeEval()) return@evaluateJavascript
                 loadEvalAssistantScript(ctx)?.takeIf { it.isNotBlank() }?.let { script ->
                     val nativePrefix = if (binding.nativeEval()) "window.__xmuNativeEval = true;\n" else ""
                     view.evaluateJavascript(nativePrefix + script, null)
@@ -444,10 +455,10 @@ internal class SiteWebViewBinding {
     var appLoggedIn: () -> Boolean = { false }
     var rememberPassword: () -> Boolean = { false }
     var loginStore: AssistantSettings? = null
-    var onUrlChanged: (String) -> Unit = {}
-    var onHistoryChanged: (Boolean, Boolean) -> Unit = { _, _ -> }
+    var onUrlChanged: (Int, String) -> Unit = { _, _ -> }
+    var onWindowHistoryChanged: (Int, Boolean, Boolean) -> Unit = { _, _, _ -> }
     /** 首次页面加载完成：通知页面撤掉 logo 遮罩。 */
-    var onPageReady: () -> Unit = {}
+    var onPageReady: (Int) -> Unit = {}
     /** 摄像头等 WebView 权限：交给页面申请运行时权限后再 grant/deny。 */
     var onPermissionRequest: (PermissionRequest) -> Unit = { it.deny() }
     /** 定位权限：同样走运行时授权。 */
@@ -459,6 +470,18 @@ internal class SiteWebViewBinding {
     var nativeEval: () -> Boolean = { false }
     /** App 当前深浅主题：只传给网页读取，不强制改网页配色。 */
     var darkTheme: () -> Boolean = { false }
+    /** 当前显示中的窗口 id：非活动窗口的回调只记状态，不改地址栏与历史按钮。 */
+    var activeId: () -> Int = { 0 }
+    /** window.open / target=_blank：创建一个带窗口令牌的新 WebView。 */
+    var createWindow: (Context) -> WebView? = { null }
+    /** window.close：关掉对应窗口。 */
+    var closeWindow: (Int) -> Unit = {}
+    var onWindowUrl: (Int, String) -> Unit = { _, _ -> }
+    var onWindowHistory: (Int, Boolean, Boolean) -> Unit = { _, _, _ -> }
+    var onWindowReady: (Int) -> Unit = {}
+    var onWindowTitle: (Int, String) -> Unit = { _, _ -> }
+    /** 网页文件选择器：交给 Compose 的 StartActivityForResult 处理。 */
+    var onFileChooser: (ValueCallback<Array<android.net.Uri>>, FileChooserParams) -> Boolean = { _, _ -> false }
 
     fun update(
         url: () -> String,
@@ -467,15 +490,23 @@ internal class SiteWebViewBinding {
         loggedIn: () -> Boolean = { false },
         remember: () -> Boolean,
         store: AssistantSettings?,
-        onUrl: (String) -> Unit,
-        onHistory: (Boolean, Boolean) -> Unit,
-        onReady: () -> Unit = {},
+        onUrl: (Int, String) -> Unit,
+        onHistory: (Int, Boolean, Boolean) -> Unit,
+        onReady: (Int) -> Unit = {},
         onPermission: (PermissionRequest) -> Unit = { it.deny() },
         onGeo: (String, GeolocationPermissions.Callback) -> Unit = { _, cb -> cb.invoke(null, false, false) },
         isEvalEntryPending: () -> Boolean = { false },
         clearEvalEntry: () -> Unit = {},
         nativeEval: () -> Boolean = { false },
         dark: () -> Boolean = { false },
+        activeWindow: () -> Int = { 0 },
+        newWindow: (Context) -> WebView? = { null },
+        close: (Int) -> Unit = {},
+        windowUrl: (Int, String) -> Unit = { _, _ -> },
+        windowHistory: (Int, Boolean, Boolean) -> Unit = { _, _, _ -> },
+        windowReady: (Int) -> Unit = {},
+        windowTitle: (Int, String) -> Unit = { _, _ -> },
+        fileChooser: (ValueCallback<Array<android.net.Uri>>, FileChooserParams) -> Boolean = { _, _ -> false },
     ) {
         currentUrl = url
         appUsername = username
@@ -484,7 +515,7 @@ internal class SiteWebViewBinding {
         rememberPassword = remember
         loginStore = store
         onUrlChanged = onUrl
-        onHistoryChanged = onHistory
+        onWindowHistoryChanged = onHistory
         onPageReady = onReady
         onPermissionRequest = onPermission
         onGeoPermission = onGeo
@@ -492,18 +523,69 @@ internal class SiteWebViewBinding {
         this.clearEvalEntry = clearEvalEntry
         this.nativeEval = nativeEval
         darkTheme = dark
+        activeId = activeWindow
+        createWindow = newWindow
+        closeWindow = close
+        onWindowUrl = windowUrl
+        onWindowHistory = windowHistory
+        onWindowReady = windowReady
+        onWindowTitle = windowTitle
+        onFileChooser = fileChooser
     }
 
-    fun reset() = update({ WEB_START_URL }, { "" }, { "" }, { false }, { false }, null, {}, { _, _ -> }, {})
+    fun reset() = update({ WEB_START_URL }, { "" }, { "" }, { false }, { false }, null,
+        { _, _ -> }, { _, _, _ -> }, { _ -> })
 }
+
+/** 从 AndroidView factory 的 Context 链里取出 Activity（Compose 可能包了 ContextThemeWrapper）。 */
+private fun activityFrom(context: Context): Activity? {
+    var current: Context? = context
+    while (current != null) {
+        if (current is Activity) return current
+        current = (current as? ContextWrapper)?.baseContext
+    }
+    return null
+}
+
+/**
+ * WebView 的构造上下文：以 Activity 为 base 拿到窗口令牌，只把输入法服务交回 applicationContext。
+ *
+ * 真机结论（见《网页页交互bug-排查结论-v374回退.md》）：applicationContext 创建的 WebView
+ * 没有 Activity 窗口令牌，原生 select 下拉及依赖窗口令牌的原生弹层会静默弹不出；
+ * 整体换成 Activity 上下文虽修好 select，却让 IME/insets 关系发生变化，出现
+ * 「无法正确调起输入法、底栏消失」的回归。这里保留 Activity 的窗口、布局、主题等
+ * 服务（弹层按 ① 的口径正常创建），只把 INPUT_METHOD_SERVICE 贴回 v373 的应用上下文
+ * 口径，目标是拿窗口令牌修 select 的同时不改动 IME/insets 分发。
+ */
+private fun siteWebViewContext(ctx: Context): Context {
+    val activity = activityFrom(ctx) ?: return ctx.applicationContext
+    val app = ctx.applicationContext
+    return object : ContextWrapper(activity) {
+        override fun getSystemService(name: String): Any? =
+            if (name == Context.INPUT_METHOD_SERVICE) app.getSystemService(name)
+            else super.getSystemService(name)
+    }
+}
+
+/** 一个窗口：独立 WebView（各自历史、脚本、会话），容器里只挂活动窗口。 */
+private class SiteWindow(val id: Int, val view: WebView, var url: String, var title: String = "")
+
+/** 关闭教评覆盖层后不让脚本自带 HTML 面板再冒出来。 */
+private const val EVAL_PANEL_HIDE_JS =
+    "(function(){window.__xmuNativeEval=true;document.querySelectorAll('#xmu-panel').forEach(function(p){p.remove()});})()"
 
 /** 构建一份配置完整的 WebView。 */
 @SuppressLint("SetJavaScriptEnabled")
-private fun createSiteWebView(ctx: Context, binding: SiteWebViewBinding): WebView {
+private fun createSiteWebView(
+    ctx: Context,
+    binding: SiteWebViewBinding,
+    windowId: Int,
+    initialUrl: String?,
+): WebView {
     var loadStarted = false
     var filledUrl: String? = null
     var evalEntrySeq = 0
-    return WebView(ctx.applicationContext).apply {
+    return WebView(siteWebViewContext(ctx)).apply {
         // Compose 的 AndroidView factory 创建的 View 不带 layoutParams，WebView 初始视口
         // 高度会被固定成 0 —— 校方页面的 vh / height:100% 全算成 0，表现是白屏或压扁。
         layoutParams = android.view.ViewGroup.LayoutParams(
@@ -524,6 +606,13 @@ private fun createSiteWebView(ctx: Context, binding: SiteWebViewBinding): WebVie
         settings.setSupportZoom(true)
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
+        // 多窗口与原生能力：window.open / target=_blank 交给 onCreateWindow 建新窗口，
+        // 网页自发的弹窗也允许；其余几项补齐「点了没反应」的常见缺口。
+        settings.setSupportMultipleWindows(true)
+        settings.setJavaScriptCanOpenWindowsAutomatically(true)
+        settings.setMediaPlaybackRequiresUserGesture(false)
+        settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 binding.onPermissionRequest(request)
@@ -534,6 +623,81 @@ private fun createSiteWebView(ctx: Context, binding: SiteWebViewBinding): WebVie
                 callback: GeolocationPermissions.Callback?,
             ) {
                 if (origin != null && callback != null) binding.onGeoPermission(origin, callback)
+            }
+
+            /** window.open / target=_blank：新建带 Activity 窗口令牌的 WebView 并交给内核。 */
+            override fun onCreateWindow(
+                view: WebView,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message,
+            ): Boolean {
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                val created = binding.createWindow(view.context) ?: return false
+                transport.webView = created
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            /** window.close：关掉这个窗口，回上一个窗口。 */
+            override fun onCloseWindow(window: WebView) {
+                binding.closeWindow(windowId)
+            }
+
+            override fun onReceivedTitle(view: WebView, title: String?) {
+                binding.onWindowTitle(windowId, title.orEmpty())
+            }
+
+            // JS 弹框：applicationContext 下会静默吞掉，这里统一用原生对话框接住。
+            override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult?): Boolean {
+                val r = result ?: return false
+                AlertDialog.Builder(view.context)
+                    .setMessage(message.orEmpty())
+                    .setPositiveButton("确定") { _, _ -> r.confirm() }
+                    .setOnCancelListener { r.cancel() }
+                    .show()
+                return true
+            }
+
+            override fun onJsConfirm(view: WebView, url: String?, message: String?, result: JsResult?): Boolean {
+                val r = result ?: return false
+                AlertDialog.Builder(view.context)
+                    .setMessage(message.orEmpty())
+                    .setPositiveButton("确定") { _, _ -> r.confirm() }
+                    .setNegativeButton("取消") { _, _ -> r.cancel() }
+                    .setOnCancelListener { r.cancel() }
+                    .show()
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?,
+            ): Boolean {
+                val r = result ?: return false
+                val input = EditText(view.context).apply { setText(defaultValue.orEmpty()) }
+                AlertDialog.Builder(view.context)
+                    .setMessage(message.orEmpty())
+                    .setView(input)
+                    .setPositiveButton("确定") { _, _ -> r.confirm(input.text.toString()) }
+                    .setNegativeButton("取消") { _, _ -> r.cancel() }
+                    .setOnCancelListener { r.cancel() }
+                    .show()
+                return true
+            }
+
+            /** <input type=file>：走系统文件选择，结果回传给网页。 */
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<android.net.Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                val cb = filePathCallback ?: return false
+                val params = fileChooserParams ?: return false
+                return binding.onFileChooser(cb, params)
             }
         }
         // 统一认证登录页点「登录」时把账号密码回传给原生（只写本地加密存储）。
@@ -567,26 +731,26 @@ private fun createSiteWebView(ctx: Context, binding: SiteWebViewBinding): WebVie
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                if (!url.isNullOrBlank()) binding.onUrlChanged(url)
-                binding.onHistoryChanged(view.canGoBack(), view.canGoForward())
+                if (!url.isNullOrBlank()) binding.onUrlChanged(windowId, url)
+                binding.onWindowHistoryChanged(windowId, view.canGoBack(), view.canGoForward())
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 // SPA 路由（pushState 切课程页）不会触发 onPageStarted/onPageFinished，
                 // 在这里同步真实地址与前进后退状态，地址栏与返回键判断才跟得上。
-                if (!url.isNullOrBlank()) binding.onUrlChanged(url)
-                binding.onHistoryChanged(view.canGoBack(), view.canGoForward())
+                if (!url.isNullOrBlank()) binding.onUrlChanged(windowId, url)
+                binding.onWindowHistoryChanged(windowId, view.canGoBack(), view.canGoForward())
                 view.evaluateJavascript(themePushScript(binding.darkTheme()), null)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                binding.onPageReady()
+                binding.onPageReady(windowId)
                 view.evaluateJavascript(themePushScript(binding.darkTheme()), null)
-                if (!url.isNullOrBlank()) binding.onUrlChanged(url)
-                binding.onHistoryChanged(view.canGoBack(), view.canGoForward())
+                if (!url.isNullOrBlank()) binding.onUrlChanged(windowId, url)
+                binding.onWindowHistoryChanged(windowId, view.canGoBack(), view.canGoForward())
                 // 教评系统页面：从菜单进入时先自动走「评课页 + 厦大账号登录」，完成后注入教评助手；
                 // 平时浏览教评站点则沿用原扩展做法直接注入。
-                if (isIqaHost(url)) {
+                if (isIqaHost(url) && binding.nativeEval()) {
                     if (binding.isEvalEntryPending()) {
                         val seq = ++evalEntrySeq
                         driveIqaEntry(view, ctx, binding, seq, { seq == evalEntrySeq }, 0)
@@ -673,8 +837,9 @@ private fun createSiteWebView(ctx: Context, binding: SiteWebViewBinding): WebVie
                 if (v.width <= 0 || v.height <= 0 || loadStarted) return
                 loadStarted = true
                 v.removeOnLayoutChangeListener(this)
-                val target = binding.currentUrl()
-                (v as WebView).loadUrl(upgradeIdsToHttps(target) ?: target)
+                // window.open 的新窗口由内核自己 loadUrl，这里不抢跑（0 尺寸下加载会算错 vh）。
+                val target = initialUrl ?: return
+                if (target.isNotBlank()) (v as WebView).loadUrl(upgradeIdsToHttps(target) ?: target)
             }
         })
     }
@@ -705,6 +870,8 @@ internal fun WebSitesPage(
     requestedSeq: Int = 0,
     /** 首页「教评助手」入口：序号变化时自动切到评课页并处理登录/注入，只消费一次。 */
     evalEntrySeq: Int = 0,
+    /** 底栏「网站」键在网站页重入：关掉教评覆盖层与教评页，正常进网页页。 */
+    reenterSeq: Int = 0,
     /** 应用内提示（走 ToastBar，位于底栏上方，不遮挡底栏）。 */
     show: (String) -> Unit = {},
 ) {
@@ -739,10 +906,25 @@ internal fun WebSitesPage(
             ),
         )
     }
-    var webView by remember { mutableStateOf<WebView?>(null) }
+    // 多窗口：每个窗口一个独立 WebView，容器内只挂活动窗口的 View，其余保留实例与历史。
+    var windows by remember { mutableStateOf(listOf<SiteWindow>()) }
+    var activeId by rememberSaveable { mutableIntStateOf(0) }
+    var nextWindowId by rememberSaveable { mutableIntStateOf(1) }
+    var windowsOpen by remember { mutableStateOf(false) }
+    var exitConfirmOpen by remember { mutableStateOf(false) }
+    // 现有代码里所有 webView?.xxx 自动指向活动窗口，无需逐处改。
+    val webView: WebView? = windows.firstOrNull { it.id == activeId }?.view
     // ++/key 变化会重建 WebView：清掉 cookie 后旧 WebView 的内存会话仍可能免登，
     // 必须连内核实例一起换掉才真正退出旧账号。
     var webViewGeneration by remember { mutableIntStateOf(0) }
+    // <input type=file> 的回调：由系统文件选择器结果回传网页。
+    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<android.net.Uri>>?>(null) }
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        pendingFileCallback?.onReceiveValue(FileChooserParams.parseResult(result.resultCode, result.data))
+        pendingFileCallback = null
+    }
     val binding = remember { SiteWebViewBinding() }
     // 见下方 AndroidView 处的注释：顶栏先出帧，WebView 晚一帧再创建。
     var webViewReady by remember { mutableStateOf(false) }
@@ -799,6 +981,58 @@ internal fun WebSitesPage(
     var suggestHidden by remember { mutableStateOf(false) }
     // 加密 prefs 是进程级单例，主界面已预热；这里拿不到就退化成不填充。
     val loginStore = remember { runCatching { AssistantSettings(context) }.getOrNull() }
+    fun updateWindowUrl(id: Int, url: String) {
+        val w = windows.firstOrNull { it.id == id } ?: return
+        w.url = url
+        if (id == activeId) currentUrl = url
+    }
+    fun updateWindowTitle(id: Int, title: String) {
+        windows.firstOrNull { it.id == id }?.title = title
+    }
+    fun attachActiveWindow(container: FrameLayout) {
+        val active = windows.firstOrNull { it.id == activeId } ?: return
+        if (active.view.parent !== container) {
+            container.removeAllViews()
+            container.addView(active.view)
+        }
+    }
+    /** 新窗口：initialUrl 为空时由 window.open 内核自己 loadUrl。 */
+    fun newWindow(ctx: Context, initialUrl: String?): SiteWindow? {
+        val id = nextWindowId++
+        val view = createSiteWebView(ctx, binding, id, initialUrl)
+        val w = SiteWindow(id, view, initialUrl ?: WEB_START_URL)
+        windows = windows + w
+        activeId = id
+        currentUrl = w.url
+        return w
+    }
+    /** 关窗口：最后一个窗口不销毁，回畅课首页，保住「首页保持畅课」。 */
+    fun closeWindow(id: Int) {
+        val target = windows.firstOrNull { it.id == id } ?: return
+        val rest = windows - target
+        if (rest.isEmpty()) {
+            target.url = WEB_START_URL
+            target.view.loadUrl(WEB_START_URL)
+            windows = listOf(target)
+            activeId = id
+            currentUrl = WEB_START_URL
+            return
+        }
+        windows = rest
+        target.view.destroy()
+        if (activeId == id) {
+            val next = rest.last()
+            activeId = next.id
+            currentUrl = next.url
+        }
+    }
+    /** 关掉教评覆盖层：不显示脚本自带 HTML 面板，也不再驱动教评入口。 */
+    fun closeEvalOverlay() {
+        evalOverlayOpen = false
+        evalEntryPending = false
+        webView?.evaluateJavascript(EVAL_PANEL_HIDE_JS, null)
+    }
+
     // 每次组合都刷新桥，避免页面参数（账号 / 记住密码）变了而 Client 仍读旧值。
     SideEffect {
         binding.update(
@@ -808,9 +1042,11 @@ internal fun WebSitesPage(
             loggedIn = { appLoggedIn },
             remember = { rememberPassword },
             store = loginStore,
-            onUrl = { url -> currentUrl = url },
-            onHistory = { back, forward -> canBack = back; canForward = forward },
-            onReady = { pageReady = true },
+            onUrl = { id, url -> updateWindowUrl(id, url) },
+            onHistory = { id, back, forward ->
+                if (id == activeId) { canBack = back; canForward = forward }
+            },
+            onReady = { id -> if (id == activeId) pageReady = true },
             onPermission = { request ->
                 pendingCameraRequest = request
                 requestSitePermissions()
@@ -823,6 +1059,19 @@ internal fun WebSitesPage(
             clearEvalEntry = { evalEntryPending = false },
             nativeEval = { evalOverlayOpen },
             dark = { darkTheme },
+            activeWindow = { activeId },
+            newWindow = { c -> newWindow(c, null)?.view },
+            close = { id -> closeWindow(id) },
+            windowUrl = { id, url -> updateWindowUrl(id, url) },
+            windowHistory = { id, back, forward ->
+                if (id == activeId) { canBack = back; canForward = forward }
+            },
+            windowReady = { id -> if (id == activeId) pageReady = true },
+            windowTitle = { id, title -> updateWindowTitle(id, title) },
+            fileChooser = { cb, params ->
+                pendingFileCallback = cb
+                runCatching { fileChooserLauncher.launch(params.createIntent()) }.isSuccess
+            },
         )
     }
     // 主题切换后不用重载网页，重推一次值即可。
@@ -830,8 +1079,9 @@ internal fun WebSitesPage(
         webView?.evaluateJavascript(themePushScript(darkTheme), null)
     }
     // 教评助手原生遮盖层只在教评域显示：外部跳转（点测试进网站页）或切到非教评地址时自动关闭。
-    LaunchedEffect(currentUrl, evalOverlayOpen) {
-        if (evalOverlayOpen && !isIqaHost(currentUrl)) evalOverlayOpen = false
+    LaunchedEffect(currentUrl, evalOverlayOpen, evalEntryPending) {
+        // 入口流程会经过统一认证（非教评域），此时不要误关覆盖层，否则首次进入像没弹出来。
+        if (evalOverlayOpen && !evalEntryPending && !isIqaHost(currentUrl)) evalOverlayOpen = false
     }
 
     fun load(target: String) {
@@ -912,6 +1162,26 @@ internal fun WebSitesPage(
         evalOverlayOpen = true
         launchEvalAssistant()
     }
+    // 底栏「网站」键在网站页重入：关闭覆盖层与教评页，收掉多余窗口，正常进网页页。
+    var appliedReenterSeq by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(reenterSeq) {
+        if (reenterSeq == 0 || reenterSeq <= appliedReenterSeq) return@LaunchedEffect
+        appliedReenterSeq = reenterSeq
+        evalOverlayOpen = false
+        evalEntryPending = false
+        webView?.evaluateJavascript(EVAL_PANEL_HIDE_JS, null)
+        val all = windows
+        val keep = all.firstOrNull()
+        all.drop(1).forEach { it.view.destroy() }
+        if (keep != null) {
+            windows = listOf(keep)
+            activeId = keep.id
+            keep.url = WEB_START_URL
+            currentUrl = WEB_START_URL
+            addressDraft = TextFieldValue(WEB_START_URL, TextRange(0))
+            keep.view.loadUrl(WEB_START_URL)
+        }
+    }
 
     // 重置换代：连续触发时只认最后一次回调，避免旧回调把新页面又重置掉。
     var resetSeq by remember { mutableIntStateOf(0) }
@@ -969,12 +1239,17 @@ internal fun WebSitesPage(
     // 返回：先在网页历史里逐级退（课程页一路退回根页）；历史退到头且不在畅课首页 → 回畅课首页；
     // 畅课首页视为站点根，按返回需二次确认后再退出 App（不直接退）。
     fun navigateBack(): Boolean {
-        if (isChangkeHomeUrl(currentUrl)) return false
         val view = webView
         if (view != null && view.canGoBack()) {
             view.goBack()
             return true
         }
+        // 多窗口：历史退到头就关掉当前窗口，退出动作变成关闭窗口。
+        if (windows.size > 1) {
+            closeWindow(activeId)
+            return true
+        }
+        if (isChangkeHomeUrl(currentUrl)) return false
         // 历史到头且不在畅课首页：回到畅课首页。用 location.replace 不新增历史，
         // 避免「首页按返回又退回课程页」来回打转；也绝不清历史（清历史会把 SPA 已 push 的
         // 路由记录一并抹掉，表现为 /search 的「取消」(router.go(-1)) 退不回去）。
@@ -988,21 +1263,26 @@ internal fun WebSitesPage(
         return true
     }
     val atHomeRoot = isChangkeHomeUrl(currentUrl)
-    var exitArmedAt by remember { mutableStateOf(0L) }
-    val hostActivity = remember(context) {
-        var c: Context? = context
-        while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
-        c as? android.app.Activity
-    }
+    val hostActivity = remember(context) { activityFrom(context) }
     BackHandler(enabled = atHomeRoot) {
-        val now = SystemClock.uptimeMillis()
-        if (exitArmedAt != 0L && now - exitArmedAt <= 2200L) {
-            exitArmedAt = 0L
-            hostActivity?.finish()
-        } else {
-            exitArmedAt = now
-            show("再按一次返回退出应用")
-        }
+        if (windows.size > 1) closeWindow(activeId) else exitConfirmOpen = true
+    }
+    // 首页退出不用 toast，改成确认/取消弹窗。
+    if (exitConfirmOpen) {
+        AppDialog(
+            onDismissRequest = { exitConfirmOpen = false },
+            title = { PrivacyText("退出应用") },
+            text = { PrivacyText("确定退出虾大助手Plus吗") },
+            dismissButton = {
+                TextButton(onClick = { exitConfirmOpen = false }) { PrivacyText("取消") }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    exitConfirmOpen = false
+                    hostActivity?.finish()
+                }) { PrivacyText("确定") }
+            },
+        )
     }
     BackHandler(enabled = !atHomeRoot) {
         navigateBack()
@@ -1082,7 +1362,8 @@ internal fun WebSitesPage(
                                 bookmarksOpen = false
                                 addressDraft = TextFieldValue("")
                                 focus.clearFocus()
-                                load(site.url)
+                                // 书签默认新窗口打开，不影响畅课首页所在的窗口。
+                                newWindow(context, site.url)
                             },
                         )
                     }
@@ -1103,6 +1384,20 @@ internal fun WebSitesPage(
                         onClick = {
                             scriptOpen = false
                             webView?.reload()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { PrivacyText("窗口 · ${windows.size}") },
+                        onClick = {
+                            scriptOpen = false
+                            windowsOpen = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { PrivacyText("新建窗口") },
+                        onClick = {
+                            scriptOpen = false
+                            newWindow(context, WEB_START_URL)
                         },
                     )
                     DropdownMenuItem(
@@ -1166,12 +1461,17 @@ internal fun WebSitesPage(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        val view = createSiteWebView(ctx, binding)
-                        webView = view
-                        view
+                        val container = FrameLayout(ctx)
+                        newWindow(ctx, WEB_START_URL)
+                        attachActiveWindow(container)
+                        container
                     },
-                    update = { view -> webView = view },
-                    onRelease = { view -> view.destroy() },
+                    update = { container -> attachActiveWindow(container) },
+                    onRelease = { _ ->
+                        windows.forEach { it.view.destroy() }
+                        windows = emptyList()
+                        activeId = 0
+                    },
                 )
             }
         }
@@ -1200,7 +1500,7 @@ internal fun WebSitesPage(
                     sendEvalCommand("save", buildEvalSettingsJson(scores, t16, t17))
                 },
                 onShow = show,
-                onClose = { evalOverlayOpen = false },
+                onClose = { closeEvalOverlay() },
                 modifier = Modifier.fillMaxSize().imePadding(),
             )
         }
@@ -1208,7 +1508,44 @@ internal fun WebSitesPage(
 
     DisposableEffect(Unit) {
         // WebView 的销毁交给 AndroidView 的 onRelease（重建时会先释放旧实例）。
-        onDispose { webView = null; evalOverlayOpen = false }
+        onDispose { evalOverlayOpen = false; evalEntryPending = false }
+    }
+
+    if (windowsOpen) {
+        AppDialog(
+            onDismissRequest = { windowsOpen = false },
+            title = { PrivacyText("窗口 · ${windows.size}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    windows.forEach { w ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            PrivacyText(
+                                (w.title.ifBlank { android.net.Uri.parse(w.url).host ?: w.url }) +
+                                    if (w.id == activeId) " · 当前" else "",
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            TextButton(onClick = {
+                                activeId = w.id
+                                currentUrl = w.url
+                                windowsOpen = false
+                            }) { PrivacyText("切换") }
+                            TextButton(onClick = { closeWindow(w.id) }) { PrivacyText("关闭") }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { windowsOpen = false }) { PrivacyText("取消") }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    newWindow(context, WEB_START_URL)
+                    windowsOpen = false
+                }) { PrivacyText("新建窗口") }
+            },
+        )
     }
 
     if (idsAccountOpen) {
