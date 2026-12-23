@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -22,7 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -115,10 +116,25 @@ fun ExamPage(
                     ) {
                         validTerms.forEach { term ->
                             val active = term == selectedTerm
-                            if (active) {
-                                Button(onClick = { onSelectTerm(term) }) { PrivacyText(termLabelShort(term)) }
-                            } else {
-                                OutlinedButton(onClick = { onSelectTerm(term) }) { PrivacyText(termLabelShort(term)) }
+                            // 形状只留一份来源：选中与未选中只允许改颜色、字重与文字，
+                            // 不再按选中态切成 Button / OutlinedButton 两种形状类型。
+                            Surface(
+                                onClick = { onSelectTerm(term) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (active) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = if (active) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.heightIn(min = 40.dp),
+                            ) {
+                                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                    PrivacyText(
+                                        termLabelShort(term),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }

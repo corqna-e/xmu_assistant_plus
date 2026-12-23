@@ -470,13 +470,22 @@ private fun HomeworkRow(item: HomeworkItem, badgeState: HomeworkState, onClick: 
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 if (isExam) {
-                    Row {
-                        // 深色模式：中括号保留本版淡白绿 #8FD2B6，「测试」二字改回上一版亮薄荷绿 #7BF0B0；
-                        // 浅色模式统一 #7BF0B0。均加粗，与蓝/灰/黑标题文字拉开区分。
-                        val bracketColor = if (LocalXmuDarkTheme.current) Color(0xFF8FD2B6) else Color(0xFF7BF0B0)
-                        PrivacyText("[", color = bracketColor, fontWeight = FontWeight.Bold, maxLines = 1)
-                        PrivacyText("测试", color = Color(0xFF7BF0B0), fontWeight = FontWeight.Bold, maxLines = 1)
-                        PrivacyText("]", color = bracketColor, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 反背景色徽章：底色取 onBackground（背景的反色），文字取 background，
+                        // 深浅主题自动反相；药丸形状与状态徽章同一套，不随主题或状态变形。
+                        Surface(
+                            color = MaterialTheme.colorScheme.onBackground,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            PrivacyText(
+                                "测试",
+                                color = MaterialTheme.colorScheme.background,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            )
+                        }
                         PrivacyText(
                             item.title,
                             fontWeight = FontWeight.Normal,

@@ -97,6 +97,8 @@ internal class ScheduleSectionState(
         lastRefreshFailed = false
         val accountUsername = username()
         val accountPassword = password()
+        // 发起时先取内存快照值：后台线程只读发起时的快照，避免跨线程读 MutableState。
+        val hadLocalSchedule = cache.entries.isNotEmpty()
         val session = sessionEpoch.snapshot(sessionOwner, cookieHeader())
         scope.runModuleRequest(
             requestGate = requestGate,
@@ -112,10 +114,19 @@ internal class ScheduleSectionState(
                     password = accountPassword,
                     scoreCookieHeader = scoreCookieHeader(),
                     mayRelogin = { sessionEpoch.isCurrent(session) },
+                    hasLocalSchedule = { hadLocalSchedule },
                 )
             },
             onResult = { result ->
                 result.onSuccess { refreshResult ->
+                    // 空结果不覆盖本地课表：选到尚未开课的学期时接口返回空 pkjgList，
+                    // 内存、磁盘、widget、时间戳全部不动，只如实标记本次结果并温和提示。
+                    if (refreshResult.keptLocalCache) {
+                        lastRefreshFailed = true
+                        if (alreadyRetriedAfterRecovery) setStartupSessionReady(true)
+                        show("本次未取到课表数据，已保留原有课表")
+                        return@onSuccess
+                    }
                     val updatedAt = System.currentTimeMillis()
                     val newTermCode = refreshResult.termCode
                     val newEntries = refreshResult.entries
@@ -390,6 +401,8 @@ internal suspend fun fetchScheduleWithNetworkRetry(
     password: String,
     scoreCookieHeader: String,
     mayRelogin: () -> Boolean,
+    /** 本地是否已有非空课表；空结果保护据此决定整次跳过，回调在取数协程执行且不读写 Compose state。 */
+    hasLocalSchedule: () -> Boolean = { false },
 ): ScheduleRefreshResult {
     var lastFailure: Throwable? = null
     // 首次循环先建立会话（可能续登拿到新 cookie），成功后缓存 jwCookie：
@@ -412,11 +425,15 @@ internal suspend fun fetchScheduleWithNetworkRetry(
             val establishedCookie = jwCookie!!
             val result = XmuScheduleClient(establishedCookie)
                 .fetchCurrentSchedule(username)
+            // HTTP 200 且 success=true 的学期可能尚未开课，pkjgList 为空；
+            // 本地已有课表时整次跳过，避免前台刷新与后台 Widget 同步把缓存覆盖成空。
+            val keptLocalCache = result.entries.isEmpty() && hasLocalSchedule()
             return ScheduleRefreshResult(
                 jwCookie = establishedCookie,
                 termCode = result.termCode,
                 entries = result.entries,
                 currentWeek = result.currentWeek,
+                keptLocalCache = keptLocalCache,
             )
         } catch (error: kotlinx.coroutines.CancellationException) {
             // 协程取消（Activity 销毁/Worker 取消）必须立即上抛，
@@ -444,4 +461,6 @@ internal data class ScheduleRefreshResult(
     val termCode: String,
     val entries: List<XmuScheduleEntry>,
     val currentWeek: Int?,
+    /** 空结果且本地已有课表：调用方需整次跳过内存/磁盘/widget 更新。 */
+    val keptLocalCache: Boolean = false,
 )

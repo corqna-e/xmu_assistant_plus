@@ -1982,8 +1982,10 @@ private fun SectionPickerGrid(
                         color = if (selected) themePrimarySoft() else MaterialTheme.colorScheme.surface,
                         contentColor = if (selected) themePrimary() else MaterialTheme.colorScheme.onSurface,
                         shape = RoundedCornerShape(10.dp),
+                        // 形状与描边宽度只留一份来源：选中与未选中只允许改颜色、字重与文字，
+                        // 描边宽度不再随选中态从 1dp 跳到 1.5dp。
                         border = BorderStroke(
-                            if (selected) 1.5.dp else 1.dp,
+                            1.dp,
                             if (selected) themePrimary() else MaterialTheme.colorScheme.outlineVariant,
                         ),
                         modifier = Modifier

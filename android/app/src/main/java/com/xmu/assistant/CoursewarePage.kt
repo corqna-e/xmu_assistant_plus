@@ -6,13 +6,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -165,10 +168,22 @@ fun CoursewarePage(
             items(count = filteredCourses.size) { index ->
                 val course = filteredCourses[index]
                 val selected = selectedCourse?.id == course.id
-                if (selected) {
-                    Button(onClick = { selectCourseAndReveal(course) }, modifier = Modifier.fillMaxWidth()) { PrivacyText(course.displayName) }
-                } else {
-                    OutlinedButton(onClick = { selectCourseAndReveal(course) }, modifier = Modifier.fillMaxWidth()) { PrivacyText(course.displayName) }
+                // 形状只留一份来源：选中与未选中只允许改颜色、字重与文字，
+                // 不再按选中态切成 Button / OutlinedButton 两种形状类型。
+                Surface(
+                    onClick = { selectCourseAndReveal(course) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) themePrimary() else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    PrivacyText(
+                        course.displayName,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 2,
+                    )
                 }
             }
         }

@@ -88,10 +88,13 @@ internal class ScheduleWidgetSyncRun(private val context: Context) {
                 scoreCookieHeader = fetchedScoreCookie,
                 // 返回前台后停止后台 CAS；同账号重登也不能为旧请求重新授权。
                 mayRelogin = { mayRelogin() },
+                hasLocalSchedule = { loadScheduleSnapshotFromFile(context).entries.isNotEmpty() },
             )
             // 阻塞 IO 正常返回并不意味着协程仍活跃，取消后不得开始本地写入。
             workContext.ensureActive()
             if (!sessionAllowsSync()) return Result.success()
+            // 与前台刷新同一口径：空结果不落盘、不更新 widget、不推进时间戳。
+            if (result.keptLocalCache) return Result.success()
             val updatedAt = System.currentTimeMillis()
             val termCode = result.termCode
             val entries = result.entries

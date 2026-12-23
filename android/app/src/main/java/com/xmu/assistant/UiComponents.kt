@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -47,7 +46,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -1215,18 +1213,25 @@ fun OptionRow(label: String, options: List<String>, selected: String, onSelected
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         options.forEach { option ->
-            if (selected == option) {
-                Button(
-                    onClick = { onSelected(option) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                ) { PrivacyText(option) }
-            } else {
-                OutlinedButton(
-                    onClick = { onSelected(option) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                ) { PrivacyText(option) }
+            val isSelected = selected == option
+            // 形状只留一份来源：选中与未选中只允许改颜色、字重与文字，
+            // 不再按选中态切成 Button / OutlinedButton 两种形状类型。
+            Surface(
+                onClick = { onSelected(option) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (isSelected) themePrimary() else MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    PrivacyText(
+                        option,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

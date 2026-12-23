@@ -1,6 +1,7 @@
 package com.xmu.assistant
 
 import java.io.IOException
+import java.time.LocalDate
 import java.util.Locale
 
 internal class ScheduleSessionExpiredException : IllegalStateException("教务登录已过期")
@@ -190,22 +191,47 @@ internal class XmuScheduleClient(
 private val TERM_CODE_PATTERN = Regex("""^(\d{4})([123])$""")
 
 /**
- * 选择当前学期：取「学年学期码」数值最大的学期（最新学期优先）。
- * 1/2/3 都参与排序（3=夏季学期，20263 > 20262，暑假时优先展示短学期课表）。
- * 同一代码出现多次时取靠前的（接口顺序），保证稳定。
- * 非法条目直接过滤（此前只是排序权重最低，接口异常全返垃圾值时会把垃圾码当学期发请求）。
+ * 选择当前学期：校历/日期驱动，只从「已经开课」的学期里取码值最大的一个。
+ *
+ * 教务会提前开放下一学期的学期码（2026-12-22 开放 20262，开学日为 2027-02-15），
+ * 此时该学期 pkjgList 为空、currentZc=1。若仍按最大码选学期，刷新后会把本地课表
+ * 覆盖成空课表（不报错、不 302、不迁移，很像接口失效）。1/2/3 都参与排序
+ * （3=夏季学期，暑假时优先展示短学期课表）。
+ * 同一代码出现多次时取靠前的（接口顺序），保证稳定；非法条目直接过滤，
+ * 避免接口异常全返垃圾值时把垃圾码当学期发请求。
+ *
+ * 失败兜底分三层，任一层命中即返回：
+ * 1. 官方校历表覆盖且今天落在学期区间内（含首尾），取最大码；
+ * 2. 官方校历表覆盖且开学日不晚于今天，取最大码：寒暑假/学期间隙显示最近一个学期，
+ *    不跳到尚未开课的学期；
+ * 3. 校历表未覆盖新学年或数据异常时退回最大码口径，由空结果保护兜住本地缓存，
+ *    不抛「没有找到可用学年学期」。
  */
-internal fun selectXmuCurrentTermCode(termCodes: List<String>): String? =
-    termCodes
+internal fun selectXmuCurrentTermCode(
+    termCodes: List<String>,
+    today: LocalDate = LocalDate.now(),
+): String? {
+    val candidates = termCodes
         .mapIndexed { index, code -> index to code }
         .filter { (_, code) -> TERM_CODE_PATTERN.matches(code) }
-        .maxWithOrNull(
-            compareBy<Pair<Int, String>> { (_, code) ->
-                val match = TERM_CODE_PATTERN.matchEntire(code)!!
-                match.groupValues[1].toInt() * 10 + match.groupValues[2].toInt()
-            }.thenBy { (index, _) -> -index },
-        )
-        ?.second
+    if (candidates.isEmpty()) return null
+    val order = compareBy<Pair<Int, String>> { (_, code) -> termCodeValue(code) }
+        .thenBy { (index, _) -> -index }
+    candidates.filter { (_, code) ->
+        xmuAcademicCalendarForTerm(code)?.let { calendar ->
+            !today.isBefore(calendar.startDate) && !today.isAfter(calendar.endDate)
+        } == true
+    }.maxWithOrNull(order)?.let { return it.second }
+    candidates.filter { (_, code) ->
+        xmuAcademicCalendarForTerm(code)?.let { !it.startDate.isAfter(today) } == true
+    }.maxWithOrNull(order)?.let { return it.second }
+    return candidates.maxWithOrNull(order)?.second
+}
+
+private fun termCodeValue(code: String): Int {
+    val match = TERM_CODE_PATTERN.matchEntire(code)!!
+    return match.groupValues[1].toInt() * 10 + match.groupValues[2].toInt()
+}
 
 /**
  * 解析 getZcxx.do 响应的当前周次。教学周内返回 1..25（覆盖 19 周长学期）；
