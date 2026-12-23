@@ -1,7 +1,6 @@
 package com.xmu.assistant
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -174,23 +173,28 @@ internal fun ExamReminderTimePage(
 
 @Composable
 private fun ColumnScope.ReminderOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 40.dp)
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    // A 方案：整行浅底 + 主色字加粗 + 行尾 ✓，未选中不画色块；
+    // 点击走 Surface(onClick, AppInnerShape)，让波纹跟随圆角而不是按矩形铺开。
+    Surface(
+        onClick = onClick,
+        shape = AppInnerShape,
+        color = if (selected) themePrimarySoft() else Color.Transparent,
+        contentColor = if (selected) themePrimary() else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
     ) {
-        PrivacyText(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (selected) themePrimary() else MaterialTheme.colorScheme.onSurface,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            modifier = Modifier.weight(1f),
-        )
-        if (selected) {
-            PrivacyText("✓", color = themePrimary(), fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PrivacyText(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                PrivacyText("✓", color = themePrimary(), fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -325,17 +329,29 @@ private fun WeekPickerWheel(pickedWeek: Int, totalWeeks: Int, onPicked: (Int) ->
 
 @Composable
 private fun ModeChip(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    // A 方案：卡内选中态不画独立实色小块，整项浅底 + 主色字加粗 + 3dp 竖条指示；
+    // 与卡片同心的 AppInnerShape（14dp）只留一份来源，波纹跟随圆角。
     Surface(
         onClick = onClick,
-        color = if (selected) themePrimary() else MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(12.dp),
+        shape = AppInnerShape,
+        color = if (selected) themePrimarySoft() else MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = if (selected) themePrimary() else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier.heightIn(min = 40.dp),
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(width = 3.dp, height = 16.dp)
+                    .background(if (selected) themePrimary() else Color.Transparent, RoundedCornerShape(999.dp)),
+            )
             PrivacyText(
                 label,
-                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.Bold,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1,
             )
         }
     }

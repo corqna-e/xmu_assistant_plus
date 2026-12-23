@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -1170,31 +1171,36 @@ private fun ScheduleModeToggle(
     viewMode: ScheduleViewMode,
     onModeChanged: (ScheduleViewMode) -> Unit,
 ) {
+    // B 方案：紧凑分段键保留浅底色块，但用与卡片同心的圆角层级（外 18dp / 内 14dp），
+    // 四周留 4dp 不贴边；点击走 Surface(onClick)，波纹按圆角裁剪而不是矩形铺开。
     Row(
         modifier = Modifier
             .width(172.dp)
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
-            .padding(3.dp),
+            .background(MaterialTheme.colorScheme.surfaceVariant, AppCardShape)
+            .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         listOf(ScheduleViewMode.WEEK to "周课表", ScheduleViewMode.AGENDA to "日程").forEach { (mode, label) ->
             val selected = viewMode == mode
-            Surface(
-                // 选中态由浅蓝底 + 主色文字表达，不再靠 1dp 硬描边。
-                color = if (selected) themePrimarySoft() else Color.Transparent,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 30.dp)
-                    .clickable { onModeChanged(mode) },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    PrivacyText(
-                        label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) themePrimary() else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    )
+            // 关掉 M3 的 48dp 最小触摸尺寸，保住原有 30dp 控件高度（项目同款做法）。
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                Surface(
+                    onClick = { onModeChanged(mode) },
+                    // 选中态由浅蓝底 + 主色文字表达，不再靠 1dp 硬描边。
+                    color = if (selected) themePrimarySoft() else Color.Transparent,
+                    shape = AppInnerShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 30.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        PrivacyText(
+                            label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) themePrimary() else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
                 }
             }
         }
@@ -1499,25 +1505,30 @@ private fun ScheduleAgendaView(
             // 只有「选中今天」时才用绿色标记；未选中时今天格与普通日子一致。
             // 旧版 isToday 优先级压过 active，导致选中别的日子时今天仍是绿色。
             val isTodaySelected = selectedIsCurrent && weekday == todayWeekday && active
-            Surface(
-                color = when {
-                    isTodaySelected -> AppSuccess
-                    active -> themeSelectedChip()
-                    else -> MaterialTheme.colorScheme.surfaceVariant
-                },
-                contentColor = if (active) Color.White else themePrimary(),
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier
-                    // 星期胶囊整体按 90% 收：38→34dp、12/13→11/12dp、14/20sp→12.6/18sp。
-                    .defaultMinSize(minHeight = 34.dp)
-                    .clickable { onDaySelected(weekday) },
-            ) {
-                PrivacyText(
-                    "周${xmuWeekdayShort(weekday)} $count",
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 12.dp),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.6.sp, lineHeight = 18.sp),
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                )
+            // B 方案：胶囊类保留 999dp 药丸与四周 ≥4dp 内边距，
+            // 点击改 Surface(onClick) 让波纹按药丸裁剪，不再出现矩形波纹；
+            // 关掉 M3 的 48dp 最小触摸尺寸，保住 34dp 胶囊高度。
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                Surface(
+                    onClick = { onDaySelected(weekday) },
+                    color = when {
+                        isTodaySelected -> AppSuccess
+                        active -> themeSelectedChip()
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    contentColor = if (active) Color.White else themePrimary(),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        // 星期胶囊整体按 90% 收：38→34dp、12/13→11/12dp、14/20sp→12.6/18sp。
+                        .defaultMinSize(minHeight = 34.dp),
+                ) {
+                    PrivacyText(
+                        "周${xmuWeekdayShort(weekday)} $count",
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.6.sp, lineHeight = 18.sp),
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    )
+                }
             }
         }
     }
@@ -2346,30 +2357,35 @@ private fun WeekChoiceGrid(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 rowItems.forEach { week ->
                     val selected = isSelected(week)
-                    Surface(
-                        color = if (selected) selectedFill else plainFill,
-                        contentColor = if (selected) selectedInk else plainInk,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (selected) selectedLine else plainLine),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 40.dp)
-                            .clickable { onPick(week) },
-                    ) {
-                        Box(
-                            Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                            contentAlignment = Alignment.Center,
+                    // B 方案：紧凑网格保留浅底色块与调课专用配色，换成与卡片同心的
+                    // AppInnerShape（14dp），外层 6dp 间距保证不贴边；波纹按圆角裁剪。
+                    // 关掉 M3 的 48dp 最小触摸尺寸，保住 40dp 网格高度。
+                    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                        Surface(
+                            onClick = { onPick(week) },
+                            color = if (selected) selectedFill else plainFill,
+                            contentColor = if (selected) selectedInk else plainInk,
+                            shape = AppInnerShape,
+                            border = BorderStroke(1.dp, if (selected) selectedLine else plainLine),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp),
                         ) {
-                            PrivacyText(
-                                "$week",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (selected) selectedInk else plainInk,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                            )
-                            if (selected && showBadges) {
-                                orderOf(week)?.let { order ->
-                                    OrderBadge(order, Modifier.align(Alignment.TopEnd).padding(2.dp))
+                            Box(
+                                Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                PrivacyText(
+                                    "$week",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (selected) selectedInk else plainInk,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                                if (selected && showBadges) {
+                                    orderOf(week)?.let { order ->
+                                        OrderBadge(order, Modifier.align(Alignment.TopEnd).padding(2.dp))
+                                    }
                                 }
                             }
                         }
@@ -2393,26 +2409,31 @@ private fun CompactChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(8.dp)
-    Box(
-        modifier = modifier
-            .height(40.dp)
-            .clip(shape)
-            .border(1.dp, if (selected) swapPurpleInk() else swapFieldBox(), shape)
-            .background(if (selected) swapPurpleSoft() else swapFieldBox())
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        PrivacyText(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = when {
+    // B 方案：保留调课弹窗专用紫色配色，只把小色块换成与卡片同心的 AppInnerShape（14dp），
+    // 并改 Surface(onClick) 让波纹按圆角裁剪；外层 6dp 间距保证不贴卡片边。
+    // 关掉 M3 的 48dp 最小触摸尺寸，保住 40dp 高度与「一排放下」的布局。
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            shape = AppInnerShape,
+            color = if (selected) swapPurpleSoft() else swapFieldBox(),
+            contentColor = when {
                 !enabled -> swapFieldInk().copy(alpha = 0.35f)
                 selected -> swapPurpleInk()
                 else -> swapFieldInk()
             },
-            maxLines = 1,
-        )
+            border = BorderStroke(1.dp, if (selected) swapPurpleInk() else swapFieldBox()),
+            modifier = modifier.height(40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                PrivacyText(
+                    label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 

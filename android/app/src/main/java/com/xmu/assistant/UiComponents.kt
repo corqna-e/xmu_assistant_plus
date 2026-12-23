@@ -485,8 +485,9 @@ fun BrandHeader(
             shape = AppCardShape,
             shadowElevation = 0.dp,
             tonalElevation = 0.dp,
+            // 深色模式不画描边（outlineVariant 在深底上反而显出一道亮边）；
             // 收缩过半整条撤掉描边，避免最后几帧在状态栏下留细线。
-            border = if (c >= 0.5f) {
+            border = if (LocalXmuDarkTheme.current || c >= 0.5f) {
                 null
             } else {
                 BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f * (1f - c)))
@@ -1214,20 +1215,32 @@ fun OptionRow(label: String, options: List<String>, selected: String, onSelected
     ) {
         options.forEach { option ->
             val isSelected = selected == option
-            // 形状只留一份来源：选中与未选中只允许改颜色、字重与文字，
-            // 不再按选中态切成 Button / OutlinedButton 两种形状类型。
+            // A 方案：卡内选中态不画独立实色小块，整项改浅底 + 主色字加粗 + 3dp 竖条指示；
+            // 与卡片同心的 AppInnerShape（14dp）只留一份来源，点击走 Surface(onClick) 让波纹跟随圆角。
+            // 学期标签是数据契约，指示用竖条而不是往文字里加字符。
             Surface(
                 onClick = { onSelected(option) },
-                shape = RoundedCornerShape(12.dp),
-                color = if (isSelected) themePrimary() else MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                shape = AppInnerShape,
+                color = if (isSelected) themePrimarySoft() else MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = if (isSelected) themePrimary()
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = 3.dp, height = 16.dp)
+                            .background(
+                                if (isSelected) themePrimary() else Color.Transparent,
+                                RoundedCornerShape(999.dp),
+                            ),
+                    )
+                    Spacer(Modifier.width(8.dp))
                     PrivacyText(
                         option,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1,
                     )

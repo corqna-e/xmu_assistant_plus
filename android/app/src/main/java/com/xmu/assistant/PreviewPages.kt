@@ -903,14 +903,29 @@ internal fun PrivacyRulesDialog(settings: AssistantSettings, onDismiss: () -> Un
 private fun SegmentedOptions(options: List<Pair<String, String>>, selected: String, onSelected: (String) -> Unit) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         options.forEach { (value, label) ->
+            val active = selected == value
+            // A 方案：卡内选中态不画独立实色小块，整项浅底 + 主色字加粗 + 3dp 竖条指示；
+            // AppInnerShape（14dp）只留一份来源，波纹跟随圆角。
             Surface(
                 onClick = { onSelected(value) },
                 // 去描边，选中态改用主色浅底区分（仍是同一色系，不改业务配色）。
-                color = if (selected == value) themePrimarySoft() else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .6f),
-                shape = RoundedCornerShape(12.dp),
+                color = if (active) themePrimarySoft() else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .6f),
+                contentColor = if (active) themePrimary() else MaterialTheme.colorScheme.onSurfaceVariant,
+                shape = AppInnerShape,
                 modifier = Modifier.weight(1f),
             ) {
-                PrivacyText(label, modifier = Modifier.padding(horizontal = 8.dp, vertical = 11.dp), color = if (selected == value) themePrimary() else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 11.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = 3.dp, height = 14.dp)
+                            .background(if (active) themePrimary() else Color.Transparent, RoundedCornerShape(999.dp)),
+                    )
+                    PrivacyText(label, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+                }
             }
         }
     }
@@ -1186,17 +1201,23 @@ internal fun CoursewarePreviewPage(
                                     else -> ToggleableState.Off
                                 }
                                 val checked = course.id in selectedCourseIds
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onCoursesSelected(
-                                                if (checked) selectedCourseIds - course.id else selectedCourseIds + course.id,
-                                            )
-                                        }
-                                        .padding(vertical = 2.dp, horizontal = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                // A 方案：选项行选中不画独立实色小块，整行浅底 + 同心圆角；
+                                // 点击走 Surface(onClick)，波纹按圆角裁剪而不是矩形铺开。
+                                // 勾选状态已有 TriStateCheckbox 指示，不再叠竖条或 ✓。
+                                Surface(
+                                    onClick = {
+                                        onCoursesSelected(
+                                            if (checked) selectedCourseIds - course.id else selectedCourseIds + course.id,
+                                        )
+                                    },
+                                    shape = AppInnerShape,
+                                    color = if (checked) themePrimarySoft() else Color.Transparent,
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
+                                    Row(
+                                        Modifier.padding(vertical = 4.dp, horizontal = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
                                     // 部分选中显示半选填充态，与整科全选明确区分。
                                     TriStateCheckbox(
                                         state = courseToggleState,
@@ -1257,6 +1278,7 @@ internal fun CoursewarePreviewPage(
                                         }
                                         .padding(horizontal = 6.dp, vertical = 4.dp),
                                 )
+                                }
                             }
                             if (course.id in expandedCourseIds) {
                                 val courseItems = itemsForCourse(course.id)
@@ -1979,9 +2001,12 @@ private fun SectionPickerGrid(
                     val window = sectionWindows[section]
                     val selected = section in selectedSections
                     Surface(
+                        onClick = { onPick(section) },
                         color = if (selected) themePrimarySoft() else MaterialTheme.colorScheme.surface,
                         contentColor = if (selected) themePrimary() else MaterialTheme.colorScheme.onSurface,
-                        shape = RoundedCornerShape(10.dp),
+                        // B 方案：紧凑网格保留浅底色块，但换成与卡片同心的 AppInnerShape（14dp），
+                        // 四周留 ≥4dp 不贴卡片边；波纹按圆角裁剪，不再用 Modifier.clickable 铺矩形。
+                        shape = AppInnerShape,
                         // 形状与描边宽度只留一份来源：选中与未选中只允许改颜色、字重与文字，
                         // 描边宽度不再随选中态从 1dp 跳到 1.5dp。
                         border = BorderStroke(
@@ -1990,11 +2015,10 @@ private fun SectionPickerGrid(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 62.dp)
-                            .clickable { onPick(section) },
+                            .heightIn(min = 62.dp),
                     ) {
                         Column(
-                            Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                            Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             PrivacyText(

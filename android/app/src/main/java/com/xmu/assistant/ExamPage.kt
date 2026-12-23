@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -33,7 +35,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -116,21 +120,32 @@ fun ExamPage(
                     ) {
                         validTerms.forEach { term ->
                             val active = term == selectedTerm
-                            // 形状只留一份来源：选中与未选中只允许改颜色、字重与文字，
-                            // 不再按选中态切成 Button / OutlinedButton 两种形状类型。
+                            // A 方案：卡内选中态不画独立实色小块，整项改浅底 + 主色字加粗 + 3dp 竖条指示；
+                            // 与卡片同心的 AppInnerShape（14dp）只留一份来源，波纹跟随圆角。
+                            // 学期码标签是数据契约，指示用竖条而不是往文字里加字符。
                             Surface(
                                 onClick = { onSelectTerm(term) },
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (active) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (active) MaterialTheme.colorScheme.onPrimary
+                                shape = AppInnerShape,
+                                color = if (active) themePrimarySoft() else MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = if (active) themePrimary()
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.heightIn(min = 40.dp),
                             ) {
-                                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(width = 3.dp, height = 16.dp)
+                                            .background(
+                                                if (active) themePrimary() else Color.Transparent,
+                                                RoundedCornerShape(999.dp),
+                                            ),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
                                     PrivacyText(
                                         termLabelShort(term),
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                                         maxLines = 1,
                                     )
