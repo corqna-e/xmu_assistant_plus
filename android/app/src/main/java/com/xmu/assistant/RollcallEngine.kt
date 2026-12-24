@@ -25,6 +25,8 @@ class RollcallEngine internal constructor(
     private val radarCoordinateProvider: ((RollcallEvent) -> RadarCoordinate?)? = null,
     /** 仅自动雷达签到使用：监控服务注入 true，手动签到入口保持 false。 */
     private val radarJitter5m: Boolean = false,
+    /** 提交用的 deviceId：默认随机 UUID，协助签到注入按学号派生的 UUIDv5。 */
+    private val deviceIdProvider: () -> String = { UUID.randomUUID().toString() },
 ) {
     private val baseUrl = "https://lnt.xmu.edu.cn"
     private val numberCodeLookup = RollcallNumberCodeLookup(cookieHeader, statusTransport)
@@ -166,7 +168,7 @@ class RollcallEngine internal constructor(
      */
     fun answerNumberWithCode(rollcallId: String, code: String): Boolean {
         val body = JSONObject()
-            .put("deviceId", UUID.randomUUID().toString())
+            .put("deviceId", deviceIdProvider())
             .put("numberCode", code.trim())
         return putNumberAnswer("$baseUrl/api/rollcall/$rollcallId/answer_number_rollcall", body)
     }
@@ -237,7 +239,7 @@ class RollcallEngine internal constructor(
         val reply = try {
             putRadarAnswer(
                 "$baseUrl/api/rollcall/$rollcallId/answer",
-                radarPayload(lat, lon),
+                radarPayload(lat, lon, deviceIdProvider()),
             )
         } catch (_: IOException) {
             lastRadarFailure = "雷达签到失败：网络回执未收到，提交结果未知；请核实本人记录"

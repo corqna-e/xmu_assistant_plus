@@ -582,19 +582,24 @@ internal fun MainScreen(
     // 权限沿用课程坐标页那一套（ACCESS_FINE/COARSE 已在清单声明）。
     val locationContext = LocalContext.current
     var gpsPendingRollcallId by remember { mutableStateOf<String?>(null) }
+    var gpsPendingResult by remember { mutableStateOf<((Boolean, String) -> Unit)?>(null) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
         val target = gpsPendingRollcallId
+        val resultCb = gpsPendingResult
         gpsPendingRollcallId = null
+        gpsPendingResult = null
         if (target == null) return@rememberLauncherForActivityResult
         if (grants.values.none { it }) {
             show("需要定位权限才能按当前位置签到")
+            resultCb?.invoke(false, "需要定位权限才能按当前位置签到")
             return@rememberLauncherForActivityResult
         }
         LocationCapture.request(locationContext) { captured ->
             if (captured == null) {
                 show("读取当前位置失败，请到窗边或室外重试，或改用已保存的地点")
+                resultCb?.invoke(false, "读取当前位置失败，请到窗边或室外重试，或改用已保存的地点")
             } else {
                 rollcall.answerManualAsync(
                     rollcallId = target,
@@ -609,6 +614,7 @@ internal fun MainScreen(
                         preferred = false,
                         accuracyMeters = captured.accuracyMeters,
                     ),
+                    onResult = resultCb ?: { _, _ -> },
                 )
             }
         }
@@ -797,51 +803,23 @@ internal fun MainScreen(
                                 onBack = { onModuleEntered(Page.ROLLCALL) },
                                 submit = { rollcallId, data -> rollcall.answerQrByScan(rollcallId, data) },
                             )
-                            Page.ROLLCALL -> RollcallStatusPage(
+                            Page.ROLLCALL -> RollcallAnswerPage(
                                 events = rollcall.events,
                                 loading = rollcall.loading,
                                 refreshError = rollcall.refreshError,
                                 updatedAtMillis = rollcall.updatedAtMillis,
-                                historyItems = rollcall.historyItems,
-                                historyLoading = rollcall.historyLoading,
-                                historyError = rollcall.historyError,
-                                historyUpdatedAtMillis = rollcall.historyUpdatedAtMillis,
-                                loggedIn = loggedIn,
+                                accountId = username,
+                                savedAccounts = savedAccountsForHome,
                                 coordinateStore = radarCoordinateStore,
-                                onManageCoordinates = { courseId, courseTitle ->
-                                    coordinateTarget = CourseSummary(courseId, courseTitle)
-                                    onModuleEntered(Page.COURSE_LOCATION)
+                                onAnswerNumber = { rollcallId, code, cb ->
+                                    rollcall.answerManualAsync(rollcallId, code = code, onResult = cb)
                                 },
-                                forceAnswering = rollcall.forceAnswering,
-                                // 「立即进行当前签到」：不看策略、监控与自动签到开关，
-                                // 直接把进行中的签到提交掉；没有进行中的签到才按约定
-                                // 打开监控与自动签到。
-                                onForceAnswer = {
-                                    rollcall.forceAnswerNow(
-                                        onNoActive = {
-                                            val next = toggleAllAutoAnswer(rollcallSettings, true)
-                                            setRollcallSettings(next)
-                                            settings.saveRollcall(next)
-                                            AppShortcuts.update(activity)
-                                            if (!monitorRunning) startMonitor(toastOnStarted = false)
-                                            show("当前没有进行中的签到，已开启签到提醒与自动签到")
-                                        },
-                                    )
-                                },
-                                onRefresh = {
-                                    // 顶部按钮一键刷两块（独立互斥门，可并行）
-                                    rollcall.refresh()
-                                    rollcall.refreshHistory()
-                                },
-                                manualAnsweringId = rollcall.manualAnsweringId,
-                                onAnswerNumber = { rollcallId, code ->
-                                    rollcall.answerManualAsync(rollcallId, code = code)
-                                },
-                                onAnswerGps = { rollcallId ->
+                                onAnswerGps = { rollcallId, cb ->
                                     if (LocationCapture.hasPermission(locationContext)) {
                                         LocationCapture.request(locationContext) { captured ->
                                             if (captured == null) {
                                                 show("读取当前位置失败，请到窗边或室外重试，或改用已保存的地点")
+                                                cb(false, "读取当前位置失败，请到窗边或室外重试，或改用已保存的地点")
                                             } else {
                                                 rollcall.answerManualAsync(
                                                     rollcallId = rollcallId,
@@ -856,11 +834,13 @@ internal fun MainScreen(
                                                         preferred = false,
                                                         accuracyMeters = captured.accuracyMeters,
                                                     ),
+                                                    onResult = cb,
                                                 )
                                             }
                                         }
                                     } else {
                                         gpsPendingRollcallId = rollcallId
+                                        gpsPendingResult = cb
                                         locationPermissionLauncher.launch(
                                             arrayOf(
                                                 android.Manifest.permission.ACCESS_FINE_LOCATION,
@@ -869,19 +849,25 @@ internal fun MainScreen(
                                         )
                                     }
                                 },
-                                onAnswerStored = { rollcallId ->
+                                onAnswerStored = { rollcallId, cb ->
                                     val event = rollcall.events.firstOrNull { it.id == rollcallId }
                                     val preferred = event?.let {
                                         radarCoordinateStore.preferredFor(it.courseId, it.courseTitle)
                                     }
                                     if (preferred == null) {
                                         show("本课程还没有保存地点，请先在「坐标管理」里添加")
+                                        cb(false, "本课程还没有保存地点，请先在「坐标管理」里添加")
                                     } else {
-                                        rollcall.answerManualAsync(rollcallId, coordinate = preferred)
+                                        rollcall.answerManualAsync(rollcallId, coordinate = preferred, onResult = cb)
                                     }
                                 },
-                                onScan = { onModuleEntered(Page.QR_SCAN) },
-                                onDismiss = { onModuleEntered(backTarget) },
+                                onRefresh = {
+                                    // 页底刷新一键刷两块（独立互斥门，可并行）
+                                    rollcall.refresh()
+                                    rollcall.refreshHistory()
+                                },
+                                show = show,
+                                onBack = { onModuleEntered(backTarget) },
                             )
                             Page.ROLLCALL_HISTORY -> {
                                 // 每次进入历史签到页：先显示时间门内的缓存，再向前拉最近 20 条（首批 7 条核实后上屏，其余逐条核实）。

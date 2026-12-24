@@ -471,13 +471,13 @@ private fun HomeworkRow(item: HomeworkItem, badgeState: HomeworkState, onClick: 
             ) {
                 if (isExam) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // 反背景色徽章：浅色用 #404F67（不用偏黑的反背景色），深色仍取 onBackground，
+                        // 反背景色徽章：浅色用与一级页大标题相同的不透明蓝 #3369B0，深色仍取 onBackground，
                         // 文字均取 background；药丸形状与状态徽章同一套，不随主题或状态变形。
                         Surface(
                             color = if (LocalXmuDarkTheme.current) {
                                 MaterialTheme.colorScheme.onBackground
                             } else {
-                                Color(0xFF404F67)
+                                Color(0xFF3369B0)
                             },
                             shape = RoundedCornerShape(999.dp),
                         ) {

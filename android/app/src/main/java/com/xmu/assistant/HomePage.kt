@@ -105,8 +105,9 @@ fun HomePage(
     // 弹窗开关用普通 remember：首页被 PageStateHost 缓存，rememberSaveable 会让
     // 「离开再回来」时弹窗凭空复现（与「使用指南退不出去」同一类坑）。
     var agendaSheetOpen by remember { mutableStateOf(false) }
-    // 首页测试开关：三种模式共用的成功动画预览，播完自动复位。
-    var successAnimPreview by remember { mutableStateOf(false) }
+    // 签到测试开关：打开后出现「测试签到」，签它必定成功并播放成功动画。
+    var signInTestEnabled by remember { mutableStateOf(false) }
+    var testSignInSuccess by remember { mutableStateOf(false) }
     fun dismissError(text: String) {
         dismissedErrors = ArrayList(dismissedErrors).apply { add(text) }
     }
@@ -165,14 +166,40 @@ fun HomePage(
                             enabled = !accountTransitionInProgress,
                             onCheckedChange = onAutoChanged,
                         )
-                        // 首页测试开关：先用来预览三种模式共用的签到成功动画。
+                        // 签到测试开关：打开后出现测试签到，签到必定正确，用来走通成功动画链路。
                         HomeSwitchRow(
-                            title = "测试成功动画",
-                            subtitle = "预览签到成功动画",
-                            checked = successAnimPreview,
+                            title = "签到测试开关",
+                            subtitle = "打开后出现测试签到",
+                            checked = signInTestEnabled,
                             enabled = true,
-                            onCheckedChange = { successAnimPreview = it },
+                            onCheckedChange = {
+                                signInTestEnabled = it
+                                if (!it) testSignInSuccess = false
+                            },
                         )
+                        if (signInTestEnabled) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = AppInnerShape,
+                                color = themePrimarySoft(),
+                                tonalElevation = 0.dp,
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    PrivacyText(
+                                        "测试签到",
+                                        modifier = Modifier.weight(1f),
+                                        fontWeight = FontWeight.Bold,
+                                        color = themePrimary(),
+                                    )
+                                    Button(onClick = { testSignInSuccess = true }) {
+                                        PrivacyText("签到")
+                                    }
+                                }
+                            }
+                        }
                         if (monitorErrorVisible) {
                             val text = monitorLastError.ifBlank { "最近检查失败，请检查网络与后台设置。" }
                             RefreshStateBanner(
@@ -189,6 +216,8 @@ fun HomePage(
                             courseTitle = activeRollcall?.courseTitle,
                             type = activeRollcall?.type.orEmpty(),
                             moreCount = (currentRollcalls.size - 1).coerceAtLeast(0),
+                            signedCount = activeRollcall?.progress?.takeIf { it.total > 0 }?.present,
+                            totalCount = activeRollcall?.progress?.takeIf { it.total > 0 }?.total,
                             onClick = { onNavigate("签到情况") },
                         )
                         if (rollcallErrorVisible) {
@@ -318,11 +347,15 @@ fun HomePage(
         )
     }
 
-    // 三种模式共用的成功动画：本轮先由首页测试开关触发，后续数字/雷达/协助签到直接复用。
+    // 三种模式共用的成功动画：首页测试签到必定正确，直接走同一组件。
     RollcallSuccessAnimation(
-        visible = successAnimPreview,
+        visible = testSignInSuccess,
         subtitle = "数字 / 雷达 / 协助签到共用",
-        onFinished = { successAnimPreview = false },
+        autoFinish = true,
+        onFinished = {
+            testSignInSuccess = false
+            signInTestEnabled = false
+        },
     )
 }
 
@@ -363,43 +396,55 @@ private fun CurrentRollcallCard(
     courseTitle: String?,
     type: String,
     moreCount: Int,
+    signedCount: Int?,
+    totalCount: Int?,
     onClick: () -> Unit,
 ) {
     val hasActive = !courseTitle.isNullOrBlank()
+    // 账号卡淡蓝色无渐变：取主题 primaryContainer（浅色 #E3EDFA，与账号卡同系），
+    // 整张卡铺满首页卡片宽度，不再内缩 10dp。
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().clip(AppCardShape),
+        modifier = Modifier.fillMaxWidth(),
         shape = AppCardShape,
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.primaryContainer,
         shadowElevation = AppCardElevation,
         tonalElevation = 0.dp,
     ) {
-        Column(Modifier.fillMaxWidth()) {
-            Box(
-                Modifier.fillMaxWidth()
-                    .padding(10.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    // 旧版灰蓝纯色（v130 起课程色板第一档 #8EA9BE），不再用 AppHeaderBrush 渐变。
-                    .background(Color(0xFF8EA9BE))
-                    .padding(horizontal = 16.dp, vertical = 18.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    PrivacyText(if (hasActive) type else "当前签到", style = MaterialTheme.typography.labelMedium, color = Color(0xFF24384C))
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            PrivacyText(
+                if (hasActive) type else "当前签到",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PrivacyText(
+                    if (hasActive) courseTitle.orEmpty() else "暂无进行中的签到",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f),
+                )
+                // 正在签到时显示 nn/nn（已签/应签）。
+                if (hasActive && signedCount != null && totalCount != null) {
                     PrivacyText(
-                        if (hasActive) courseTitle.orEmpty() else "暂无进行中的签到",
-                        style = MaterialTheme.typography.titleLarge,
+                        "$signedCount/$totalCount",
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF16283F),
-                        maxLines = 2,
+                        color = MaterialTheme.colorScheme.primary,
                     )
-                    if (hasActive && moreCount > 0) {
-                        PrivacyText(
-                            "另有 $moreCount 项进行中",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF33485E),
-                        )
-                    }
                 }
+            }
+            if (hasActive && moreCount > 0) {
+                PrivacyText(
+                    "另有 $moreCount 项进行中",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
+                )
             }
         }
     }

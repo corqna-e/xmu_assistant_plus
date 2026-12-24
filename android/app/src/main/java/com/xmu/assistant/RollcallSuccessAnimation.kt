@@ -48,6 +48,10 @@ internal fun RollcallSuccessAnimation(
     visible: Boolean,
     subtitle: String = "",
     durationMillis: Long = 3000L,
+    /** false 时只播一次且不自动退出，由底部动作键或返回键结束。 */
+    autoFinish: Boolean = true,
+    actionLabel: String = "",
+    onAction: () -> Unit = {},
     onFinished: () -> Unit,
 ) {
     if (!visible) return
@@ -64,8 +68,10 @@ internal fun RollcallSuccessAnimation(
     LaunchedEffect(visible) {
         progress.snapTo(0f)
         progress.animateTo(1f, tween(620, easing = FastOutSlowInEasing))
-        delay((durationMillis - 620L).coerceAtLeast(0L))
-        onFinished()
+        if (autoFinish) {
+            delay((durationMillis - 620L).coerceAtLeast(0L))
+            onFinished()
+        }
     }
     val primary = themePrimary()
     val ink = if (LocalXmuDarkTheme.current) {
@@ -164,6 +170,11 @@ internal fun RollcallSuccessAnimation(
                         style = MaterialTheme.typography.bodyMedium,
                         color = subInk,
                     )
+                }
+                if (actionLabel.isNotBlank()) {
+                    androidx.compose.material3.Button(onClick = onAction) {
+                        PrivacyText(actionLabel)
+                    }
                 }
             }
         }

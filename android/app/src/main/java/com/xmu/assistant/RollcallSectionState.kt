@@ -254,17 +254,30 @@ internal class RollcallSectionState(
      * 手动签到的界面入口：自带忙碌标记与结果提示，UI 只负责选方式。
      * 提交本身在 IO 线程跑，结果回主线程再提示。
      */
-    fun answerManualAsync(rollcallId: String, code: String? = null, coordinate: RadarCoordinate? = null) {
+    fun answerManualAsync(
+        rollcallId: String,
+        code: String? = null,
+        coordinate: RadarCoordinate? = null,
+        /** 前往签到页据此决定成功动画还是失败清空；旧调用点不传即保持原行为。 */
+        onResult: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
         if (manualAnsweringId != null) {
             show("上一次手动签到还在提交，请稍候")
+            onResult(false, "上一次手动签到还在提交，请稍候")
             return
         }
-        if (!requireLogin()) return
+        if (!requireLogin()) { onResult(false, "未登录"); return }
         manualAnsweringId = rollcallId
         scope.launch {
             val reason = withContext(Dispatchers.IO) { answerManual(rollcallId, code, coordinate) }
             manualAnsweringId = null
-            if (reason == null) show("签到已提交") else showWarning(reason)
+            if (reason == null) {
+                show("签到已提交")
+                onResult(true, "")
+            } else {
+                showWarning(reason)
+                onResult(false, reason)
+            }
         }
     }
 

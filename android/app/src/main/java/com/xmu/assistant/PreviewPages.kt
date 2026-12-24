@@ -72,6 +72,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -909,8 +910,14 @@ internal fun PrivacyRulesDialog(settings: AssistantSettings, onDismiss: () -> Un
     }
 }
 
+/** 顶部分组滑块：作业分组与前往签到页共用；large=true 时字号与内边距放大一档。 */
 @Composable
-private fun SegmentedOptions(options: List<Pair<String, String>>, selected: String, onSelected: (String) -> Unit) {
+internal fun SegmentedOptions(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelected: (String) -> Unit,
+    large: Boolean = false,
+) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         options.forEach { (value, label) ->
             val active = selected == value
@@ -927,14 +934,22 @@ private fun SegmentedOptions(options: List<Pair<String, String>>, selected: Stri
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 11.dp),
+                    modifier = Modifier.padding(
+                        horizontal = if (large) 12.dp else 8.dp,
+                        vertical = if (large) 16.dp else 11.dp,
+                    ),
                 ) {
                     Box(
                         Modifier
                             .size(width = 3.dp, height = 14.dp)
                             .background(if (active) themePrimary() else Color.Transparent, RoundedCornerShape(999.dp)),
                     )
-                    PrivacyText(label, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+                    PrivacyText(
+                        label,
+                        fontSize = if (large) 16.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
                 }
             }
         }
