@@ -1,6 +1,6 @@
 package com.xmu.assistant
 
-import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +23,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -147,7 +146,7 @@ internal fun RollcallAnswerPage(
         submitting = false
         if (ok) {
             code = ""
-            finishSuccess(if (assisting) "协助签到已完成" else "签到已提交")
+            finishSuccess(if (assisting) "协助签到已完成" else "点击空白处返回")
         } else {
             code = ""
             show(if (reason.isBlank()) "签到失败，请重试" else "签到失败：$reason")
@@ -235,9 +234,10 @@ internal fun RollcallAnswerPage(
                 AccountInfoBadge(prefix = badgePrefix, account = badgeAccount)
                 BackFrame(onBack = onBack)
             }
-            // 与作业分组「全部/进行中/已逾期/已提交」同一套滑块，只换两段标签并放大一档。
-            PreviewSectionHeader("签到方式")
+            // 与作业分组「全部/进行中/已逾期/已提交」同一套滑块，只换两段标签并放大一档；
+            // 分组标题删去，滑块宽度收窄到屏宽 55%，靠左与顶部信息行对齐。
             GroupFilterSlider(
+                modifier = Modifier.fillMaxWidth(0.55f),
                 labels = listOf("数字", "雷达"),
                 selectedIndex = if (mode == "number") 0 else 1,
                 onSelect = { index -> mode = if (index == 0) "number" else "radar"; code = ""; submitting = false },
@@ -251,7 +251,7 @@ internal fun RollcallAnswerPage(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            // 内容区：大键整体上移 + 可滚动 + imePadding，数字键盘弹起也不遮挡输入区。
+            // 内容区：主体卡片/按键整体下移一些 + 可滚动 + imePadding，数字键盘弹起也不遮挡输入区。
             Column(
                 Modifier
                     .weight(1f)
@@ -260,12 +260,18 @@ internal fun RollcallAnswerPage(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(46.dp))
                 PrivacyText(
                     progressLabel,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = 21.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // 反背景色：浅色取与大标题一致的不透明蓝，深色取 onBackground。
+                    color = if (LocalXmuDarkTheme.current) {
+                        MaterialTheme.colorScheme.onBackground
+                    } else {
+                        Color(0xFF3369B0)
+                    },
                 )
                 if (mode == "number") {
                     NumberCodeCard(
@@ -297,33 +303,38 @@ internal fun RollcallAnswerPage(
                     }
                 }
             }
-            // 页底独立两键：协助签到 / 刷新分居中左、中右；协助模式刷新居中但宽度不变。
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val keyWidth = (maxWidth - 12.dp) / 2
-                val keyModifier = Modifier.width(keyWidth).heightIn(min = 44.dp)
-                if (!assisting) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedButton(
-                            onClick = { assistPickerOpen = true },
-                            modifier = keyModifier,
-                        ) { PrivacyText("协助签到") }
-                        OutlinedButton(
-                            onClick = onRefresh,
-                            enabled = !loading,
-                            modifier = keyModifier,
-                        ) { PrivacyText(if (loading) "刷新中" else "刷新") }
-                    }
-                } else {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        OutlinedButton(
-                            onClick = onRefresh,
-                            enabled = !loading,
-                            modifier = keyModifier,
-                        ) { PrivacyText(if (loading) "刷新中" else "刷新") }
+            // 页底两键学主页面底栏：半透明椭圆底板 + 白色填充键 + 加粗文字。
+            // 协助模式刷新居中但宽度不变（两键/单键共用同一 keyWidth）。
+            Surface(
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                shape = RoundedCornerShape(30.dp),
+                border = BorderStroke(
+                    1.dp,
+                    Color(0xFF9CBEE8).copy(alpha = 0.2f),
+                ),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
+            ) {
+                BoxWithConstraints(
+                    Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val keyWidth = (maxWidth - 12.dp) / 2
+                    val keyModifier = Modifier.width(keyWidth).heightIn(min = 44.dp)
+                    if (!assisting) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BottomPlateKey("协助签到", keyModifier) { assistPickerOpen = true }
+                            BottomPlateKey(if (loading) "刷新中" else "刷新", keyModifier, enabled = !loading, onClick = onRefresh)
+                        }
+                    } else {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            BottomPlateKey(if (loading) "刷新中" else "刷新", keyModifier, enabled = !loading, onClick = onRefresh)
+                        }
                     }
                 }
             }
@@ -425,23 +436,45 @@ private fun AccountInfoBadge(prefix: String, account: String) {
     }
 }
 
-/** 右上角返回：带 1dp 描边的小圆角框，不再是裸文字键。 */
+/** 右上角返回：裸文字键，不带方框。 */
 @Composable
 private fun BackFrame(onBack: () -> Unit) {
-    Surface(
-        onClick = onBack,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surface,
-        // M3 的 Surface(onClick) 重载没有 border 参数，描边走 Modifier.border。
-        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
-    ) {
+    TextButton(onClick = onBack) {
         PrivacyText(
             "返回",
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
             color = themePrimary(),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
+    }
+}
+
+/** 页底半透明底板上的白色填充键：文字加粗，形状 999dp 药丸。 */
+@Composable
+private fun BottomPlateKey(
+    label: String,
+    modifier: Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = Color.White,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            PrivacyText(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = themePrimaryDeep(),
+                maxLines = 1,
+            )
+        }
     }
 }
 

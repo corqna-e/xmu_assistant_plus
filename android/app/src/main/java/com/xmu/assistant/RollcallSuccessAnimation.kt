@@ -9,6 +9,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,7 +86,7 @@ internal fun RollcallSuccessAnimation(
         onDismissRequest = onFinished,
         properties = DialogProperties(
             dismissOnBackPress = true,
-            dismissOnClickOutside = false,
+            dismissOnClickOutside = true,
             usePlatformDefaultWidth = false,
         ),
     ) {
@@ -92,7 +94,13 @@ internal fun RollcallSuccessAnimation(
             Modifier
                 .fillMaxSize()
                 // 整屏淡蓝：与后续「前往签到」页同一底色口径，深色跟随主题。
-                .background(MaterialTheme.colorScheme.background),
+                .background(MaterialTheme.colorScheme.background)
+                // 成功页点击空白处返回：整屏吃一次点击，不带波纹；
+                // 「去协助签到」等按钮自己消费点击，不受影响。
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { onFinished() },
             contentAlignment = Alignment.Center,
         ) {
             Column(
