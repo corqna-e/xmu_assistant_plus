@@ -310,11 +310,13 @@ internal fun RollcallAnswerPage(
                 // 协助模式：标签仍「数字/雷达」，课名后挂一枚圆形「协」徽章，
                 // 字色取背景色、填充取反背景色，与账号徽章同一套口径。
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     PrivacyText(
                         progressLabel,
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleLarge,
                         fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
