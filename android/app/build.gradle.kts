@@ -31,7 +31,7 @@ android {
         // versionCode 仅作内部构建号，用于 dumpsys / adb install 判断
         // 「装进去的是否为新包」，界面上不展示。
         versionCode = 385
-        versionName = "2.0.1alpha"
+        versionName = "2.1.0alpha"
         buildConfigField("boolean", "NETWORK_METRICS", "false")
         // v24：改用高德轻量版地图 SDK（纯 jar，零 so），不再需要 abiFilters。
     }
