@@ -849,13 +849,14 @@ fun ToastBar(message: String, severity: ToastSeverity) {
             success -> AppSuccess
             warning -> MaterialTheme.colorScheme.error
             else -> MaterialTheme.colorScheme.inverseSurface
-        },
+        }.copy(alpha = 0.82f),
         contentColor = when {
             success -> Color.White
             warning -> MaterialTheme.colorScheme.onError
             else -> MaterialTheme.colorScheme.inverseOnSurface
         },
-        shape = RoundedCornerShape(14.dp),
+        // 圆角加大 + 底色半透明：全 app 复用这一个组件，改这里即全局生效。
+        shape = RoundedCornerShape(24.dp),
         shadowElevation = 10.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {

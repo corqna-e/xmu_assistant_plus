@@ -584,6 +584,8 @@ internal fun MainScreen(
     var gpsPendingRollcallId by remember { mutableStateOf<String?>(null) }
     // 签到测试开关提升到 MainScreen：首页模拟当前签到，前往签到页据此走必定成功的测试逻辑。
     var signInTestMode by remember { mutableStateOf(false) }
+    // 签到失败测试开关：开启后测试签到必定失败，用来测失败清空与键盘不收起。
+    var signInFailTestMode by remember { mutableStateOf(false) }
     var gpsPendingResult by remember { mutableStateOf<((Boolean, String) -> Unit)?>(null) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -870,6 +872,7 @@ internal fun MainScreen(
                                 },
                                 show = show,
                                 testMode = signInTestMode,
+                                failTestMode = signInFailTestMode,
                                 onBack = { onModuleEntered(backTarget) },
                             )
                             Page.ROLLCALL_HISTORY -> {
@@ -1456,7 +1459,9 @@ internal fun MainScreen(
                                             onAutoChanged = { enabled -> applyAutoAnswer(enabled) },
                                             onNavigate = { onModuleEntered(Page.fromId(it) ?: Page.HOME) },
                                             signInTestEnabled = signInTestMode,
-                                            onSignInTestChanged = { signInTestMode = it },
+                                            onSignInTestChanged = { signInTestMode = it; if (!it) signInFailTestMode = false },
+                                            signInFailTestEnabled = signInFailTestMode,
+                                            onSignInFailTestChanged = { signInFailTestMode = it },
                                             savedAccounts = savedAccountsForHome,
                                             rememberAccounts = settings.rememberAccounts,
                                             onRememberAccountsChanged = { enabled ->

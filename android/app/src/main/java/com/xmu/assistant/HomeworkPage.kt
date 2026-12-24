@@ -59,6 +59,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
@@ -498,6 +499,8 @@ private fun HomeworkRow(item: HomeworkItem, badgeState: HomeworkState, onClick: 
                         // 反背景色徽章：浅色用与一级页大标题相同的不透明蓝 #3369B0，深色仍取 onBackground，
                         // 文字均取 background；药丸形状与状态徽章同一套，不随主题或状态变形。
                         Surface(
+                            // 缩小至原 88%：只缩放绘制，不改药丸形状、配色与内边距口径。
+                            modifier = Modifier.scale(0.88f),
                             color = if (LocalXmuDarkTheme.current) {
                                 MaterialTheme.colorScheme.onBackground
                             } else {

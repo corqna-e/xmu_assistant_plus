@@ -1,7 +1,14 @@
 package com.xmu.assistant
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,8 +45,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -75,6 +86,8 @@ internal fun RollcallAnswerPage(
     show: (String) -> Unit,
     /** 签到测试开关：模拟当前签到 + 提交必定正确。 */
     testMode: Boolean = false,
+    /** 签到失败测试开关：开启后测试签到必定失败。 */
+    failTestMode: Boolean = false,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -85,6 +98,8 @@ internal fun RollcallAnswerPage(
     var successSubtitle by remember { mutableStateOf("") }
     var assistAccount by remember { mutableStateOf("") }
     var assistPickerOpen by remember { mutableStateOf(false) }
+    // 本次已成功协助签到的账号：去协助时不再出现在候选里。
+    var assistedAccounts by remember { mutableStateOf(setOf<String>()) }
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val assisting = assistAccount.isNotBlank()
@@ -131,7 +146,7 @@ internal fun RollcallAnswerPage(
     val progressLabel = if (activeEvent == null) {
         "当前暂无签到"
     } else {
-        val count = if (progress != null) "已签${progress.present}/${progress.total}人" else "已签/人"
+        val count = if (progress != null) "已签 ${progress.present}/${progress.total}" else "已签 /"
         "${activeEvent.courseTitle}  $count"
     }
     val refreshLabel = if (updatedAtMillis > 0L) formatMonitorTime(updatedAtMillis) else "刚刚"
@@ -146,6 +161,7 @@ internal fun RollcallAnswerPage(
         submitting = false
         if (ok) {
             code = ""
+            if (assisting) assistedAccounts = assistedAccounts + assistAccount
             finishSuccess(if (assisting) "协助签到已完成" else "点击空白处返回")
         } else {
             code = ""
@@ -156,8 +172,11 @@ internal fun RollcallAnswerPage(
     fun submitNumber(value: String) {
         if (submitting || value.length != 4) return
         submitting = true
-        // 签到测试开关：必定正确，直接走成功动画与成功逻辑。
-        if (testMode) { onResult(true, ""); return }
+        // 签到测试开关：失败开关开启时必定失败，否则必定正确，直接走整页动画与成功逻辑。
+        if (testMode) {
+            onResult(!failTestMode, if (failTestMode) "测试签到失败" else "")
+            return
+        }
         val id = activeEvent?.id.orEmpty()
         if (id.isBlank()) {
             submitting = false
@@ -179,8 +198,12 @@ internal fun RollcallAnswerPage(
     }
     fun submitRadar(useStored: Boolean) {
         if (submitting) return
-        // 签到测试开关：必定正确，直接走成功动画与成功逻辑。
-        if (testMode) { submitting = true; onResult(true, ""); return }
+        // 签到测试开关：失败开关开启时必定失败，否则必定正确。
+        if (testMode) {
+            submitting = true
+            onResult(!failTestMode, if (failTestMode) "测试签到失败" else "")
+            return
+        }
         val id = activeEvent?.id.orEmpty()
         if (id.isBlank()) {
             show("当前没有可提交的雷达签到")
@@ -235,10 +258,10 @@ internal fun RollcallAnswerPage(
                 BackFrame(onBack = onBack)
             }
             // 与作业分组「全部/进行中/已逾期/已提交」同一套滑块，只换两段标签并放大一档；
-            // 分组标题删去，滑块宽度收窄到屏宽 55%，靠左与顶部信息行对齐。
+            // 分组标题删去，滑块宽度收窄到屏宽 60% 并居中；协助模式换「数字协助/雷达协助」。
             GroupFilterSlider(
-                modifier = Modifier.fillMaxWidth(0.55f),
-                labels = listOf("数字", "雷达"),
+                modifier = Modifier.fillMaxWidth(0.6f).align(Alignment.CenterHorizontally),
+                labels = if (assisting) listOf("数字协助", "雷达协助") else listOf("数字", "雷达"),
                 selectedIndex = if (mode == "number") 0 else 1,
                 onSelect = { index -> mode = if (index == 0) "number" else "radar"; code = ""; submitting = false },
                 fontSize = 15.sp,
@@ -260,7 +283,7 @@ internal fun RollcallAnswerPage(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(Modifier.height(46.dp))
+                Spacer(Modifier.height(36.dp))
                 PrivacyText(
                     progressLabel,
                     style = MaterialTheme.typography.titleLarge,
@@ -284,22 +307,28 @@ internal fun RollcallAnswerPage(
                         },
                     )
                 } else {
-                    Button(
-                        onClick = { submitRadar(useStored = false) },
-                        enabled = !submitting,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    ) {
-                        PrivacyText("用当前位置签到", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    }
-                    TextButton(
-                        onClick = { submitRadar(useStored = true) },
-                        enabled = !submitting,
-                    ) {
-                        PrivacyText(
-                            "用自动签到位置签到",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Button(
+                            onClick = { submitRadar(useStored = false) },
+                            enabled = !submitting,
+                            // 主键宽度为屏宽 85% 且居中；高度比原来增高约 25%。
+                            modifier = Modifier.fillMaxWidth(0.85f).heightIn(min = 70.dp),
+                        ) {
+                            PrivacyText("用当前位置签到", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(
+                            onClick = { submitRadar(useStored = true) },
+                            enabled = !submitting,
+                            // 贴近主键：抵消 TextButton 自带的上内边距。
+                            modifier = Modifier.offset(y = (-8).dp),
+                        ) {
+                            PrivacyText(
+                                "用自动签到位置签到",
+                                style = MaterialTheme.typography.bodyMedium,
+                                textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -348,10 +377,14 @@ internal fun RollcallAnswerPage(
             title = { PrivacyText("选择要协助的账号") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (savedAccounts.isEmpty()) {
-                        PrivacyText("暂无已保存的账号", style = MaterialTheme.typography.bodySmall)
+                    // 当前登录账号与本次已签账号不能作为协助目标。
+                    val candidates = savedAccounts.filter { (account, _) ->
+                        account != accountId && account !in assistedAccounts
                     }
-                    savedAccounts.forEach { (account, _) ->
+                    if (candidates.isEmpty()) {
+                        PrivacyText("暂无可协助的账号", style = MaterialTheme.typography.bodySmall)
+                    }
+                    candidates.forEach { (account, _) ->
                         TextButton(onClick = {
                             assistAccount = account
                             assistPickerOpen = false
@@ -449,7 +482,10 @@ private fun BackFrame(onBack: () -> Unit) {
     }
 }
 
-/** 页底半透明底板上的白色填充键：文字加粗，形状 999dp 药丸。 */
+/**
+ * 页底键：改回原来的轮廓键形态（OutlinedButton），只加填充与字重。
+ * 填充浅色白 / 深色取对应卡片灰（surface），文字加粗；底板仍学主页面底栏的半透明椭圆。
+ */
 @Composable
 private fun BottomPlateKey(
     label: String,
@@ -457,24 +493,26 @@ private fun BottomPlateKey(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    Surface(
+    OutlinedButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        color = Color.White,
-        shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
+        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+            containerColor = if (LocalXmuDarkTheme.current) {
+                MaterialTheme.colorScheme.surface
+            } else {
+                Color.White
+            },
+        ),
     ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            PrivacyText(
-                label,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                color = themePrimaryDeep(),
-                maxLines = 1,
-            )
-        }
+        PrivacyText(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = themePrimaryDeep(),
+            maxLines = 1,
+        )
     }
 }
 
@@ -486,6 +524,17 @@ private fun NumberCodeCard(
     enabled: Boolean,
     onCode: (String) -> Unit,
 ) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    // 闪动插入符：下一个待输入的格子里一条竖线，700ms 呼吸一次。
+    val caretAlpha by rememberInfiniteTransition(label = "codeCaret").animateFloat(
+        initialValue = 1f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(700),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "codeCaretAlpha",
+    )
     Surface(
         color = MaterialTheme.colorScheme.primary,
         shape = AppCardShape,
@@ -494,7 +543,18 @@ private fun NumberCodeCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Box(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 30.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 38.dp)
+                // 收起输入法后点白框可重新调起：requestFocus 之外显式 show()，
+                // 否则焦点已在隐藏输入框上时系统不会再弹键盘。
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    focusRequester.requestFocus()
+                    keyboard?.show()
+                },
             contentAlignment = Alignment.Center,
         ) {
             // 隐藏输入框只负责接数字键盘；四格由 code 渲染，焦点始终留在这里。
@@ -511,7 +571,7 @@ private fun NumberCodeCard(
                 repeat(4) { index ->
                     Box(
                         Modifier
-                            .size(width = 52.dp, height = 64.dp)
+                            .size(width = 52.dp, height = 80.dp)
                             .background(Color.White.copy(alpha = 0.94f), RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -522,6 +582,14 @@ private fun NumberCodeCard(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             textAlign = TextAlign.Center,
                         )
+                        if (enabled && index == code.length && code.length < 4) {
+                            Box(
+                                Modifier
+                                    .alpha(caretAlpha)
+                                    .size(width = 2.dp, height = 30.dp)
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                        }
                     }
                 }
             }
