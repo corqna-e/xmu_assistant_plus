@@ -1,8 +1,10 @@
 package com.xmu.assistant
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,11 +12,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -39,14 +45,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 前往签到页（v378 重做）：整屏淡蓝、顶部「数字 / 雷达」分组滑块、页底独立两键。
+ * 前往签到页（v380 续改）：整屏淡蓝、顶部作业分组同款滑块、页底独立两键。
  *
  * 三种模式（数字 / 雷达 / 协助签到）共用同一套成功动画；协助签到只是把提交身份换成
  * 本地已保存账号临时登 CAS 拿到的会话，页面结构不变。
+ * [testMode] 由首页「签到测试开关」驱动：模拟一条当前签到，提交必定成功，
+ * 用来测试本页动画与成功逻辑，不发任何平台请求。
  */
 @Composable
 internal fun RollcallAnswerPage(
@@ -54,7 +64,7 @@ internal fun RollcallAnswerPage(
     loading: Boolean,
     refreshError: String,
     updatedAtMillis: Long,
-    /** 当前登录学号：顶部只显示后四位。 */
+    /** 当前登录学号：顶部反背景色徽章全显。 */
     accountId: String,
     /** 本地已保存账号，协助签到弹窗的数据源。 */
     savedAccounts: List<Pair<String, String>>,
@@ -64,6 +74,8 @@ internal fun RollcallAnswerPage(
     onAnswerStored: (String, (Boolean, String) -> Unit) -> Unit,
     onRefresh: () -> Unit,
     show: (String) -> Unit,
+    /** 签到测试开关：模拟当前签到 + 提交必定正确。 */
+    testMode: Boolean = false,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -78,21 +90,54 @@ internal fun RollcallAnswerPage(
     val focusManager = LocalFocusManager.current
     val assisting = assistAccount.isNotBlank()
 
-    // 进入页面默认弹出数字键盘；错误清空后不调用 clearFocus，键盘保持不收起。
+    // 进入数字页默认弹出数字键盘；错误清空后不调用 clearFocus，键盘保持不收起。
     LaunchedEffect(mode) {
         if (mode == "number") focusRequester.requestFocus()
     }
+    // 进入该界面后每 15s 自动刷新一次，随组合销毁取消。
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(15_000L)
+            onRefresh()
+        }
+    }
 
-    val activeEvent = events.firstOrNull { event ->
-        when (mode) {
-            "number" -> event.type == "数字签到"
-            else -> event.type == "雷达签到"
+    // 测试模式模拟一条当前签到，按当前滑块给出数字/雷达两种形态，进度给 0/30。
+    val activeEvent = if (testMode) {
+        RollcallEvent(
+            id = if (mode == "number") "test:number" else "test:radar",
+            courseTitle = "测试签到",
+            teacher = "",
+            type = if (mode == "number") "数字签到" else "雷达签到",
+            status = "on_call",
+            progress = StudentRollcallProgress(
+                observed = 30,
+                present = 0,
+                absent = 0,
+                unknown = 30,
+                percentage = null,
+                reliablePercentage = false,
+            ),
+        )
+    } else {
+        events.firstOrNull { event ->
+            when (mode) {
+                "number" -> event.type == "数字签到"
+                else -> event.type == "雷达签到"
+            }
         }
     }
     val progress = activeEvent?.progress?.takeIf { it.total > 0 }
-    val progressLabel = if (progress != null) "已签 ${progress.present} / ${progress.total} 人" else "已签 / 人"
-    val accountTail = accountId.takeLast(4).ifBlank { "----" }
+    // 空态「当前暂无签到」；有签到「课名  已签n/n人」。
+    val progressLabel = if (activeEvent == null) {
+        "当前暂无签到"
+    } else {
+        val count = if (progress != null) "已签${progress.present}/${progress.total}人" else "已签/人"
+        "${activeEvent.courseTitle}  $count"
+    }
     val refreshLabel = if (updatedAtMillis > 0L) formatMonitorTime(updatedAtMillis) else "刚刚"
+    val badgeAccount = if (assisting) assistAccount else accountId
+    val badgePrefix = if (assisting) "协助" else "账号"
 
     fun finishSuccess(subtitle: String) {
         successSubtitle = subtitle
@@ -112,6 +157,8 @@ internal fun RollcallAnswerPage(
     fun submitNumber(value: String) {
         if (submitting || value.length != 4) return
         submitting = true
+        // 签到测试开关：必定正确，直接走成功动画与成功逻辑。
+        if (testMode) { onResult(true, ""); return }
         val id = activeEvent?.id.orEmpty()
         if (id.isBlank()) {
             submitting = false
@@ -133,6 +180,8 @@ internal fun RollcallAnswerPage(
     }
     fun submitRadar(useStored: Boolean) {
         if (submitting) return
+        // 签到测试开关：必定正确，直接走成功动画与成功逻辑。
+        if (testMode) { submitting = true; onResult(true, ""); return }
         val id = activeEvent?.id.orEmpty()
         if (id.isBlank()) {
             show("当前没有可提交的雷达签到")
@@ -166,32 +215,34 @@ internal fun RollcallAnswerPage(
         Column(
             Modifier
                 .fillMaxSize()
+                .imePadding()
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 补充信息行：刷新时间 + 当前登录账号后四位，放在分组滑块上方，不与「已签/应签」抢位置。
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // 顶部信息行：刷新时间 / 反背景色账号徽章 / 右上角带框返回。
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 PrivacyText(
                     "刷新时间 $refreshLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
+                    maxLines = 1,
                 )
-                PrivacyText(
-                    // 账号信息只显示后四位，不带 **** 掩码前缀（不全显、不混合掩码）。
-                    "账号 $accountTail",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Bold,
-                )
-                TextButton(onClick = onBack) { PrivacyText("返回") }
+                AccountInfoBadge(prefix = badgePrefix, account = badgeAccount)
+                BackFrame(onBack = onBack)
             }
+            // 与作业分组「全部/进行中/已逾期/已提交」同一套滑块，只换两段标签并放大一档。
             PreviewSectionHeader("签到方式")
-            SegmentedOptions(
-                options = listOf("number" to "数字", "radar" to "雷达"),
-                selected = mode,
-                onSelected = { selected -> mode = selected; code = ""; submitting = false },
-                large = true,
+            GroupFilterSlider(
+                labels = listOf("数字", "雷达"),
+                selectedIndex = if (mode == "number") 0 else 1,
+                onSelect = { index -> mode = if (index == 0) "number" else "radar"; code = ""; submitting = false },
+                fontSize = 15.sp,
+                trackHeight = 40.dp,
             )
             if (refreshError.isNotBlank()) {
                 PrivacyText(
@@ -200,20 +251,22 @@ internal fun RollcallAnswerPage(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            // 内容区：上方留白较高处放已签/应签，中部是数字卡片或雷达大键。
+            // 内容区：大键整体上移 + 可滚动 + imePadding，数字键盘弹起也不遮挡输入区。
             Column(
-                Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(Modifier.height(52.dp))
+                Spacer(Modifier.height(14.dp))
                 PrivacyText(
                     progressLabel,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(24.dp))
                 if (mode == "number") {
                     NumberCodeCard(
                         code = code,
@@ -244,27 +297,35 @@ internal fun RollcallAnswerPage(
                     }
                 }
             }
-            // 页底独立两键：协助签到 / 刷新分居中左、中右；协助模式下刷新键居中。
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            // 页底独立两键：协助签到 / 刷新分居中左、中右；协助模式刷新居中但宽度不变。
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val keyWidth = (maxWidth - 12.dp) / 2
+                val keyModifier = Modifier.width(keyWidth).heightIn(min = 44.dp)
                 if (!assisting) {
-                    OutlinedButton(
-                        onClick = { assistPickerOpen = true },
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                    ) { PrivacyText("协助签到") }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = { assistPickerOpen = true },
+                            modifier = keyModifier,
+                        ) { PrivacyText("协助签到") }
+                        OutlinedButton(
+                            onClick = onRefresh,
+                            enabled = !loading,
+                            modifier = keyModifier,
+                        ) { PrivacyText(if (loading) "刷新中" else "刷新") }
+                    }
+                } else {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        OutlinedButton(
+                            onClick = onRefresh,
+                            enabled = !loading,
+                            modifier = keyModifier,
+                        ) { PrivacyText(if (loading) "刷新中" else "刷新") }
+                    }
                 }
-                OutlinedButton(
-                    onClick = onRefresh,
-                    enabled = !loading,
-                    modifier = if (assisting) {
-                        Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                    } else {
-                        Modifier.weight(1f).heightIn(min = 44.dp)
-                    },
-                ) { PrivacyText(if (loading) "刷新中" else "刷新") }
             }
         }
     }
@@ -317,6 +378,71 @@ internal fun RollcallAnswerPage(
             }
         },
     )
+}
+
+/**
+ * 右上角账号信息：反背景色徽章（深色取 onBackground，浅色取与大标题一致的不透明蓝 #3369B0），
+ * 文字取 background；「账号」（协助模式为「协助」）与学号后四位加粗，其余常规字重。
+ * 协助模式仅换前缀与账号内容，配色、形状与加粗规则不变。
+ */
+@Composable
+private fun AccountInfoBadge(prefix: String, account: String) {
+    Surface(
+        color = if (LocalXmuDarkTheme.current) {
+            MaterialTheme.colorScheme.onBackground
+        } else {
+            Color(0xFF3369B0)
+        },
+        shape = RoundedCornerShape(999.dp),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PrivacyText(
+                "$prefix ",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.background,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            if (account.length > 4) {
+                PrivacyText(
+                    account.dropLast(4),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.background,
+                    maxLines = 1,
+                )
+            }
+            PrivacyText(
+                account.takeLast(4).ifBlank { "----" },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.background,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** 右上角返回：带 1dp 描边的小圆角框，不再是裸文字键。 */
+@Composable
+private fun BackFrame(onBack: () -> Unit) {
+    Surface(
+        onClick = onBack,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        // M3 的 Surface(onClick) 重载没有 border 参数，描边走 Modifier.border。
+        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
+    ) {
+        PrivacyText(
+            "返回",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = themePrimary(),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
 }
 
 /** 正中大蓝卡片：四格空白，键入四位后自动尝试提交一次。 */

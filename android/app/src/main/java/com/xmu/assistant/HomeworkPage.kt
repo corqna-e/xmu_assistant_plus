@@ -130,12 +130,36 @@ private fun homeworkBarColor(courseName: String, colors: Map<String, Int>): Colo
  * 滑块不带计数：「已逾期 0」这种标签在四等分的槽里一定会被截断，
  * 每门课的分栏标题已经写了条目数，这里只负责「现在停在哪一段」。
  */
+/** 作业页四段滑块沿用原封装：labels 固定为作业分组，视觉一字不变。 */
 @Composable
 private fun HomeworkFilterSlider(
     filterIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    GroupFilterSlider(
+        labels = HomeworkFilter.entries.map { it.label },
+        selectedIndex = filterIndex,
+        onSelect = onSelect,
+        modifier = modifier,
+    )
+}
+
+/**
+ * 分组滑块通用件：浅底轨道 + 一块会平移的白色圆角块。
+ * 作业分组（全部/进行中/已逾期/已提交）与前往签到页（数字/雷达）共用这一套，
+ * 只传不同 labels；字号/高度可由调用方放大一档。
+ */
+@Composable
+internal fun GroupFilterSlider(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    fontSize: androidx.compose.ui.unit.TextUnit = 12.sp,
+    trackHeight: androidx.compose.ui.unit.Dp = 32.dp,
+) {
+    require(labels.isNotEmpty())
     val shape = RoundedCornerShape(999.dp)
     // 轨道底色加深：原来 surfaceVariant@55% 叠在白底上几乎看不见，滑块没有「槽」的感觉。
     // 描边用与填充同一个色号，等于把轨道边界补齐 1dp，视觉高度才和右侧「课件下载」轮廓键一致
@@ -143,14 +167,14 @@ private fun HomeworkFilterSlider(
     val trackColor = if (LocalXmuDarkTheme.current) Color(0xFF2E4059) else Color(0xFFD9E3F0)
     BoxWithConstraints(
         modifier = modifier
-            .height(32.dp)
+            .height(trackHeight)
             .border(1.dp, trackColor, shape)
             .background(trackColor, shape)
             .padding(2.dp),
     ) {
-        val slot = maxWidth / HomeworkFilter.entries.size
+        val slot = maxWidth / labels.size
         val thumbOffset by animateDpAsState(
-            targetValue = slot * filterIndex,
+            targetValue = slot * selectedIndex,
             animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
             label = "hwFilterThumb",
         )
@@ -162,8 +186,8 @@ private fun HomeworkFilterSlider(
                 .background(MaterialTheme.colorScheme.surface, shape),
         )
         Row(Modifier.fillMaxSize()) {
-            HomeworkFilter.entries.forEachIndexed { index, entry ->
-                val selected = index == filterIndex
+            labels.forEachIndexed { index, label ->
+                val selected = index == selectedIndex
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -177,8 +201,8 @@ private fun HomeworkFilterSlider(
                     contentAlignment = Alignment.Center,
                 ) {
                     PrivacyText(
-                        entry.label,
-                        fontSize = 12.sp,
+                        label,
+                        fontSize = fontSize,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         color = if (selected) themePrimaryDeep()
                         else MaterialTheme.colorScheme.onSurfaceVariant,

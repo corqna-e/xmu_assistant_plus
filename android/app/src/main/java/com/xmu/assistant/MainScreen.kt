@@ -582,6 +582,8 @@ internal fun MainScreen(
     // 权限沿用课程坐标页那一套（ACCESS_FINE/COARSE 已在清单声明）。
     val locationContext = LocalContext.current
     var gpsPendingRollcallId by remember { mutableStateOf<String?>(null) }
+    // 签到测试开关提升到 MainScreen：首页模拟当前签到，前往签到页据此走必定成功的测试逻辑。
+    var signInTestMode by remember { mutableStateOf(false) }
     var gpsPendingResult by remember { mutableStateOf<((Boolean, String) -> Unit)?>(null) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -867,6 +869,7 @@ internal fun MainScreen(
                                     rollcall.refreshHistory()
                                 },
                                 show = show,
+                                testMode = signInTestMode,
                                 onBack = { onModuleEntered(backTarget) },
                             )
                             Page.ROLLCALL_HISTORY -> {
@@ -1452,6 +1455,8 @@ internal fun MainScreen(
                                             onStopMonitor = { homeActions.onStopMonitor(monitor.monitorTransitionInProgress, monitor.monitorTransitionId) },
                                             onAutoChanged = { enabled -> applyAutoAnswer(enabled) },
                                             onNavigate = { onModuleEntered(Page.fromId(it) ?: Page.HOME) },
+                                            signInTestEnabled = signInTestMode,
+                                            onSignInTestChanged = { signInTestMode = it },
                                             savedAccounts = savedAccountsForHome,
                                             rememberAccounts = settings.rememberAccounts,
                                             onRememberAccountsChanged = { enabled ->

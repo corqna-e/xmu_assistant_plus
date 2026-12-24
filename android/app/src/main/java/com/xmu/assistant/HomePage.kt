@@ -98,6 +98,9 @@ fun HomePage(
     onDeleteAgenda: (String) -> Unit = {},
     /** 首页工具区「教评助手」半宽按钮：跳网站页并自动进入评课页。 */
     onOpenEvalAssistant: () -> Unit = {},
+    /** 签到测试开关：打开后在当前签到模拟一条测试签到，用于测试前往签到页动画与成功逻辑。 */
+    signInTestEnabled: Boolean = false,
+    onSignInTestChanged: (Boolean) -> Unit = {},
 ) {
     // v2 布局：首页只承担「签到操作 + 工具」。
     // 账号卡、登录表单、使用指南、课件/考试快捷卡全部移出（账号进「我的」，其余进工具网格）。
@@ -105,9 +108,6 @@ fun HomePage(
     // 弹窗开关用普通 remember：首页被 PageStateHost 缓存，rememberSaveable 会让
     // 「离开再回来」时弹窗凭空复现（与「使用指南退不出去」同一类坑）。
     var agendaSheetOpen by remember { mutableStateOf(false) }
-    // 签到测试开关：打开后出现「测试签到」，签它必定成功并播放成功动画。
-    var signInTestEnabled by remember { mutableStateOf(false) }
-    var testSignInSuccess by remember { mutableStateOf(false) }
     fun dismissError(text: String) {
         dismissedErrors = ArrayList(dismissedErrors).apply { add(text) }
     }
@@ -166,40 +166,15 @@ fun HomePage(
                             enabled = !accountTransitionInProgress,
                             onCheckedChange = onAutoChanged,
                         )
-                        // 签到测试开关：打开后出现测试签到，签到必定正确，用来走通成功动画链路。
+                        // 签到测试开关：打开后「当前签到」卡出现模拟测试签到，
+                        // 进前往签到页提交必定成功，用来测整页动画与成功逻辑。
                         HomeSwitchRow(
                             title = "签到测试开关",
-                            subtitle = "打开后出现测试签到",
+                            subtitle = "打开后在当前签到模拟测试签到",
                             checked = signInTestEnabled,
                             enabled = true,
-                            onCheckedChange = {
-                                signInTestEnabled = it
-                                if (!it) testSignInSuccess = false
-                            },
+                            onCheckedChange = onSignInTestChanged,
                         )
-                        if (signInTestEnabled) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = AppInnerShape,
-                                color = themePrimarySoft(),
-                                tonalElevation = 0.dp,
-                            ) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    PrivacyText(
-                                        "测试签到",
-                                        modifier = Modifier.weight(1f),
-                                        fontWeight = FontWeight.Bold,
-                                        color = themePrimary(),
-                                    )
-                                    Button(onClick = { testSignInSuccess = true }) {
-                                        PrivacyText("签到")
-                                    }
-                                }
-                            }
-                        }
                         if (monitorErrorVisible) {
                             val text = monitorLastError.ifBlank { "最近检查失败，请检查网络与后台设置。" }
                             RefreshStateBanner(
@@ -213,11 +188,13 @@ fun HomePage(
                         }
                         // 正在签到科目卡常驻：无进行中签到时显示空态，位置固定在自动签到与两个按钮之间。
                         CurrentRollcallCard(
-                            courseTitle = activeRollcall?.courseTitle,
-                            type = activeRollcall?.type.orEmpty(),
-                            moreCount = (currentRollcalls.size - 1).coerceAtLeast(0),
-                            signedCount = activeRollcall?.progress?.takeIf { it.total > 0 }?.present,
-                            totalCount = activeRollcall?.progress?.takeIf { it.total > 0 }?.total,
+                            courseTitle = if (signInTestEnabled) "测试签到" else activeRollcall?.courseTitle,
+                            type = if (signInTestEnabled) "数字签到" else activeRollcall?.type.orEmpty(),
+                            moreCount = if (signInTestEnabled) 0 else (currentRollcalls.size - 1).coerceAtLeast(0),
+                            signedCount = if (signInTestEnabled) 0
+                                else activeRollcall?.progress?.takeIf { it.total > 0 }?.present,
+                            totalCount = if (signInTestEnabled) 30
+                                else activeRollcall?.progress?.takeIf { it.total > 0 }?.total,
                             onClick = { onNavigate("签到情况") },
                         )
                         if (rollcallErrorVisible) {
@@ -346,17 +323,6 @@ fun HomePage(
             onDismiss = { agendaSheetOpen = false },
         )
     }
-
-    // 三种模式共用的成功动画：首页测试签到必定正确，直接走同一组件。
-    RollcallSuccessAnimation(
-        visible = testSignInSuccess,
-        subtitle = "数字 / 雷达 / 协助签到共用",
-        autoFinish = true,
-        onFinished = {
-            testSignInSuccess = false
-            signInTestEnabled = false
-        },
-    )
 }
 
 @Composable
