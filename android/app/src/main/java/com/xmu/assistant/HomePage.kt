@@ -98,12 +98,8 @@ fun HomePage(
     onDeleteAgenda: (String) -> Unit = {},
     /** 首页工具区「教评助手」半宽按钮：跳网站页并自动进入评课页。 */
     onOpenEvalAssistant: () -> Unit = {},
-    /** 签到测试开关：打开后在当前签到模拟一条测试签到，用于测试前往签到页动画与成功逻辑。 */
+    /** 签到测试开关状态（开关 UI 已移到关于页底部）：为真时当前签到卡显示模拟测试签到。 */
     signInTestEnabled: Boolean = false,
-    onSignInTestChanged: (Boolean) -> Unit = {},
-    /** 签到失败测试开关：开启后测试签到必定失败（仅在签到测试开关打开时可设）。 */
-    signInFailTestEnabled: Boolean = false,
-    onSignInFailTestChanged: (Boolean) -> Unit = {},
 ) {
     // v2 布局：首页只承担「签到操作 + 工具」。
     // 账号卡、登录表单、使用指南、课件/考试快捷卡全部移出（账号进「我的」，其余进工具网格）。
@@ -169,24 +165,6 @@ fun HomePage(
                             enabled = !accountTransitionInProgress,
                             onCheckedChange = onAutoChanged,
                         )
-                        // 签到测试开关：打开后「当前签到」卡出现模拟测试签到，
-                        // 进前往签到页提交必定成功，用来测整页动画与成功逻辑。
-                        HomeSwitchRow(
-                            title = "签到测试开关",
-                            subtitle = "打开后在当前签到模拟测试签到",
-                            checked = signInTestEnabled,
-                            enabled = true,
-                            onCheckedChange = onSignInTestChanged,
-                        )
-                        if (signInTestEnabled) {
-                            HomeSwitchRow(
-                                title = "签到失败测试开关",
-                                subtitle = "开启后测试签到必定失败",
-                                checked = signInFailTestEnabled,
-                                enabled = true,
-                                onCheckedChange = onSignInFailTestChanged,
-                            )
-                        }
                         if (monitorErrorVisible) {
                             val text = monitorLastError.ifBlank { "最近检查失败，请检查网络与后台设置。" }
                             RefreshStateBanner(

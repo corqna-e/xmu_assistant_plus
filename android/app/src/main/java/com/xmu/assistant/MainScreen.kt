@@ -1292,6 +1292,10 @@ internal fun MainScreen(
                                             onOpenEnvironmentCheck = { onModuleEntered(Page.TUTORIAL_CHECK) },
                                             onOpenFaq = { onModuleEntered(Page.TUTORIAL_FAQ) },
                                             onFeedback = { openExternal("$GITHUB_PROJECT_URL/issues") },
+                                            signInTestEnabled = signInTestMode,
+                                            onSignInTestChanged = { signInTestMode = it; if (!it) signInFailTestMode = false },
+                                            signInFailTestEnabled = signInFailTestMode,
+                                            onSignInFailTestChanged = { signInFailTestMode = it },
                                         )
                                         Page.ACCOUNT -> AccountPage(
                                             username = username,
@@ -1460,9 +1464,6 @@ internal fun MainScreen(
                                             onAutoChanged = { enabled -> applyAutoAnswer(enabled) },
                                             onNavigate = { onModuleEntered(Page.fromId(it) ?: Page.HOME) },
                                             signInTestEnabled = signInTestMode,
-                                            onSignInTestChanged = { signInTestMode = it; if (!it) signInFailTestMode = false },
-                                            signInFailTestEnabled = signInFailTestMode,
-                                            onSignInFailTestChanged = { signInFailTestMode = it },
                                             savedAccounts = savedAccountsForHome,
                                             rememberAccounts = settings.rememberAccounts,
                                             onRememberAccountsChanged = { enabled ->

@@ -46,6 +46,11 @@ internal fun AboutPage(
     onOpenEnvironmentCheck: () -> Unit,
     onOpenFaq: () -> Unit,
     onFeedback: () -> Unit,
+    /** 两个签到测试开关暂放在关于页底部：首页不再显示开关 UI，模拟签到逻辑不变。 */
+    signInTestEnabled: Boolean = false,
+    onSignInTestChanged: (Boolean) -> Unit = {},
+    signInFailTestEnabled: Boolean = false,
+    onSignInFailTestChanged: (Boolean) -> Unit = {},
 ) {
     // 清除是不可恢复操作，先二次确认（弹窗本体在各页都不保存状态，离开即销毁）。
     var confirmClear by remember { mutableStateOf(false) }
@@ -124,6 +129,19 @@ internal fun AboutPage(
                 subtitle = "在 GitHub Issues 里描述问题",
                 onClick = { confirmExternal = "issues" },
             )
+        }
+
+        // 栏 5（暂放）：两个签到测试开关。首页不再显示，模拟签到与失败路径照旧。
+        PreviewCard(spacing = 8.dp, contentPadding = 11.dp) {
+            PrivacyText(
+                "签到测试",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ToggleRow("签到测试开关", signInTestEnabled, onSignInTestChanged)
+            if (signInTestEnabled) {
+                ToggleRow("签到失败测试开关", signInFailTestEnabled, onSignInFailTestChanged)
+            }
         }
     }
 

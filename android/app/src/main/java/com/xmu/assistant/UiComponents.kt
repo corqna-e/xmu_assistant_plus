@@ -845,7 +845,11 @@ fun ToastBar(message: String, severity: ToastSeverity) {
     val warning = severity == ToastSeverity.WARNING || severity == ToastSeverity.ERROR
     // 不再一律屏宽：按文案长度单独设计。短文案收成紧凑胶囊，长文案给较宽圆角条，
     // 但都限制最大宽度由内容决定，调用方负责居中。
-    val compact = message.length <= 11
+    // 以全角字符为单位计数：全角（CJK/全角标点）记 2、半角记 1，
+    // 11 个全角字符 = 22 个半角单位；12 个全角字符会刚好换行一个字，故临界取 11。
+    var widthUnits = 0
+    for (ch in message) widthUnits += if (ch.code >= 0x2E80) 2 else 1
+    val compact = widthUnits <= 22
     Surface(
         color = when {
             success -> AppSuccess

@@ -321,29 +321,13 @@ private fun driveIqaEntry(
  */
 private fun themePushScript(dark: Boolean): String {
     val mode = if (dark) "dark" else "light"
-    // 全模块 review 结论：LocalXmuDarkTheme 由 MainScreen 的 XmuMobileTheme(themeMode) 提供，
-    // SideEffect 里 binding.update(dark = { darkTheme }) 闭包每次重组都是最新值，
-    // onPageFinished / doUpdateVisitedHistory / LaunchedEffect(darkTheme, ...) 三处都推值，
-    // 传值链路本身没断。真正原因是 v373 拍板「只传值、不注入 CSS」：校方页面从不读
-    // data-xmu-theme / window.__xmuTheme，且统一认证在 onPageFinished 之后用 JS 重绘 DOM，
-    // 新 DOM 不带标记，所以网页配色永远不跟随。用户授权「或者直接注入」后本轮直接注入。
-    // 注入的 style 与 dataset 一起由持久 apply() 重推，DOM 重建也能补回。
+    // 只传值，不覆盖校方页面 CSS。
+    // v373 起只推一次：校方页面（统一认证最典型）在 onPageFinished 之后才用 JS 拼 DOM，
+    // 一次推值会被后续 DOM 重建冲掉，所以活动窗口也一直拿不到深色值，且早于多窗口引进。
+    // 这里注册持久的 window.__xmuThemeApply，立即写 + 延时多次重推 + 监听 DOM 事件。
     return """
 (function () {
   var mode = '$mode';
-  var darkCss = [
-    ':root { color-scheme: dark; }',
-    'html, body { background-color: #16212E !important; color: #E6EDF7 !important; }',
-    'div, section, article, main, header, footer, aside, nav, form, table, tbody, tr, td, th,',
-    'ul, ol, li, p, span, label, small, strong, em, h1, h2, h3, h4, h5, h6, a',
-    '{ color: #E6EDF7 !important; }',
-    'div, section, article, main, header, footer, aside, nav, form, ul, ol, li, p, h1, h2,',
-    'h3, h4, h5, h6 { background-color: transparent !important; }',
-    'input, textarea, select, option',
-    '{ background-color: #20304A !important; color: #E6EDF7 !important; border-color: #3A4E68 !important; }',
-    'table, tbody, tr, td, th, .card, .panel, .box, .container, .content, .modal, .dialog',
-    '{ background-color: #1E2C3E !important; border-color: #3A4E68 !important; }'
-  ].join('\n');
   function apply() {
     var h = document.documentElement;
     if (h == null) return 'no-html';
@@ -358,19 +342,7 @@ private fun themePushScript(dark: Boolean): String {
       document.head.appendChild(m);
     }
     if (m) m.setAttribute('content', mode);
-    // 深色注入覆盖样式；浅色移除，回到校方页面原本配色。
-    var st = document.getElementById('xmu-theme-inject');
-    if (mode == 'dark') {
-      if (st == null && document.head) {
-        st = document.createElement('style');
-        st.id = 'xmu-theme-inject';
-        document.head.appendChild(st);
-      }
-      if (st && st.textContent != darkCss) st.textContent = darkCss;
-    } else if (st) {
-      st.parentNode && st.parentNode.removeChild(st);
-    }
-    return h.dataset.xmuTheme + ':' + window.__xmuTheme + ':' + (st ? 'css' : 'no-css');
+    return h.dataset.xmuTheme + ':' + window.__xmuTheme;
   }
   window.__xmuThemeApply = apply;
   var r = apply();
