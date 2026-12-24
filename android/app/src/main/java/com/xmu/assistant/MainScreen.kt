@@ -865,10 +865,11 @@ internal fun MainScreen(
                                         rollcall.answerManualAsync(rollcallId, coordinate = preferred, onResult = cb)
                                     }
                                 },
-                                onRefresh = {
-                                    // 页底刷新一键刷两块（独立互斥门，可并行）
-                                    rollcall.refresh()
-                                    rollcall.refreshHistory()
+                                onRefresh = { silent ->
+                                    // 页底刷新一键刷两块（独立互斥门，可并行）；
+                                    // 自动刷新走静默：不弹「暂未检测到签到」，也不刷历史。
+                                    rollcall.refresh(showFeedback = !silent)
+                                    if (!silent) rollcall.refreshHistory()
                                 },
                                 show = show,
                                 testMode = signInTestMode,
@@ -1585,6 +1586,8 @@ internal fun MainScreen(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(start = 13.dp, end = 13.dp, bottom = ToastBottomInset),
+                    // toast 按文案自适应宽度，这里负责居中而不是铺满屏宽。
+                    contentAlignment = Alignment.Center,
                 ) {
                     ToastBar(activeToast, severity = activeSeverity)
                 }

@@ -200,7 +200,7 @@ fun HomePage(
                         }
                         // 正在签到科目卡常驻：无进行中签到时显示空态，位置固定在自动签到与两个按钮之间。
                         CurrentRollcallCard(
-                            courseTitle = if (signInTestEnabled) "测试签到" else activeRollcall?.courseTitle,
+                            courseTitle = if (signInTestEnabled) TEST_ROLLCALL_COURSE_NAME else activeRollcall?.courseTitle,
                             type = if (signInTestEnabled) "数字签到" else activeRollcall?.type.orEmpty(),
                             moreCount = if (signInTestEnabled) 0 else (currentRollcalls.size - 1).coerceAtLeast(0),
                             signedCount = if (signInTestEnabled) 0

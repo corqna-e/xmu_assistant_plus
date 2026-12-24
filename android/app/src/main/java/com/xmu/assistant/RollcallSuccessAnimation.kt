@@ -49,6 +49,8 @@ import kotlinx.coroutines.delay
 internal fun RollcallSuccessAnimation(
     visible: Boolean,
     subtitle: String = "",
+    /** 主标题：普通模式「签到成功」，协助模式「协助签到成功」。 */
+    title: String = "签到成功",
     durationMillis: Long = 3000L,
     /** false 时只播一次且不自动退出，由底部动作键或返回键结束。 */
     autoFinish: Boolean = true,
@@ -167,7 +169,7 @@ internal fun RollcallSuccessAnimation(
                     }
                 }
                 PrivacyText(
-                    "签到成功",
+                    title,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = ink,

@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -842,8 +843,9 @@ fun ToastBar(message: String, severity: ToastSeverity) {
     // 成功提示单独走绿色（原来只有深底/红底两态，成功文案里带「失败 0」也被染红）。
     val success = severity == ToastSeverity.SUCCESS
     val warning = severity == ToastSeverity.WARNING || severity == ToastSeverity.ERROR
-    // 改成满宽深色条 + 高阴影 —— 旧版半屏浅灰条在浅蓝白页面上几乎看不见，
-    // 而且只占左侧一半显得很滑稽。位置由调用方摆在悬浮键上方，两者互不遮挡。
+    // 不再一律屏宽：按文案长度单独设计。短文案收成紧凑胶囊，长文案给较宽圆角条，
+    // 但都限制最大宽度由内容决定，调用方负责居中。
+    val compact = message.length <= 12
     Surface(
         color = when {
             success -> AppSuccess
@@ -856,12 +858,15 @@ fun ToastBar(message: String, severity: ToastSeverity) {
             else -> MaterialTheme.colorScheme.inverseOnSurface
         },
         // 圆角加大 + 底色半透明：全 app 复用这一个组件，改这里即全局生效。
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(if (compact) 999.dp else 24.dp),
         shadowElevation = 10.dp,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.widthIn(max = if (compact) 220.dp else 340.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+            modifier = Modifier.padding(
+                horizontal = if (compact) 18.dp else 16.dp,
+                vertical = if (compact) 10.dp else 13.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -885,7 +890,7 @@ fun ToastBar(message: String, severity: ToastSeverity) {
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.widthIn(max = if (compact) 180.dp else 280.dp),
             )
         }
     }

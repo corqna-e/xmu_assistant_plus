@@ -321,14 +321,44 @@ private fun driveIqaEntry(
  */
 private fun themePushScript(dark: Boolean): String {
     val mode = if (dark) "dark" else "light"
-    return "(function () {" +
-        "var h = document.documentElement;" +
-        "if (!h) return 'no-html';" +
-        "h.dataset.xmuTheme = '$mode';" +
-        "h.style.setProperty('color-scheme', '$mode');" +
-        "window.__xmuTheme = '$mode';" +
-        "return '$mode';" +
-        "})()"
+    // 只传值，不覆盖校方页面 CSS。
+    // v373 起只推一次：校方页面（统一认证最典型）在 onPageFinished 之后才用 JS 拼 DOM，
+    // 一次推值会被后续 DOM 重建冲掉，所以活动窗口也一直拿不到深色值，且早于多窗口引进。
+    // 这里注册持久的 window.__xmuThemeApply，立即写 + 延时多次重推 + 监听 DOM 事件。
+    return """
+(function () {
+  var mode = '$mode';
+  function apply() {
+    var h = document.documentElement;
+    if (h == null) return 'no-html';
+    h.dataset.xmuTheme = mode;
+    h.style.setProperty('color-scheme', mode);
+    window.__xmuTheme = mode;
+    if (document.body) document.body.dataset.xmuTheme = mode;
+    var m = document.querySelector('meta[name="color-scheme"]');
+    if (m == null && document.head) {
+      m = document.createElement('meta');
+      m.setAttribute('name', 'color-scheme');
+      document.head.appendChild(m);
+    }
+    if (m) m.setAttribute('content', mode);
+    return h.dataset.xmuTheme + ':' + window.__xmuTheme;
+  }
+  window.__xmuThemeApply = apply;
+  var r = apply();
+  [150, 500, 1200, 2600].forEach(function (ms) { setTimeout(apply, ms); });
+  document.addEventListener('DOMContentLoaded', apply);
+  document.addEventListener('readystatechange', apply);
+  return r + ':' + document.readyState;
+})()
+""".trimIndent()
+}
+
+/** 推值并回读：结果写 logcat（XmuThemePush），便于实测确认深色值是否真的进到网页。 */
+private fun WebView.pushTheme(dark: Boolean) {
+    evaluateJavascript(themePushScript(dark)) { raw ->
+        android.util.Log.d("XmuThemePush", "window=$id theme=$dark readback=$raw")
+    }
 }
 
 private val UNCLAMP_JS = """
@@ -740,12 +770,12 @@ private fun createSiteWebView(
                 // 在这里同步真实地址与前进后退状态，地址栏与返回键判断才跟得上。
                 if (!url.isNullOrBlank()) binding.onUrlChanged(windowId, url)
                 binding.onWindowHistoryChanged(windowId, view.canGoBack(), view.canGoForward())
-                view.evaluateJavascript(themePushScript(binding.darkTheme()), null)
+                view.pushTheme(binding.darkTheme())
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 binding.onPageReady(windowId)
-                view.evaluateJavascript(themePushScript(binding.darkTheme()), null)
+                view.pushTheme(binding.darkTheme())
                 if (!url.isNullOrBlank()) binding.onUrlChanged(windowId, url)
                 binding.onWindowHistoryChanged(windowId, view.canGoBack(), view.canGoForward())
                 // 教评系统页面：从菜单进入时先自动走「评课页 + 厦大账号登录」，完成后注入教评助手；
@@ -1074,9 +1104,11 @@ internal fun WebSitesPage(
             },
         )
     }
-    // 主题切换后不用重载网页，重推一次值即可。
-    LaunchedEffect(darkTheme, webView) {
-        webView?.evaluateJavascript(themePushScript(darkTheme), null)
+    // 主题切换后不用重载网页：给全部窗口重推一次值（此前只推活动窗口，
+    // 非活动窗口切回来时可能还留着旧主题），并在下一帧 DOM 就绪后再补推一次。
+    LaunchedEffect(darkTheme, windows.size, activeId) {
+        windows.forEach { w -> w.view.pushTheme(darkTheme) }
+        webView?.post { windows.forEach { w -> w.view.pushTheme(darkTheme) } }
     }
     // 教评助手原生遮盖层只在教评域显示：外部跳转（点测试进网站页）或切到非教评地址时自动关闭。
     LaunchedEffect(currentUrl, evalOverlayOpen, evalEntryPending) {
