@@ -6,7 +6,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -153,13 +152,11 @@ internal fun RollcallAnswerPage(
         }
     }
     val progress = activeEvent?.progress?.takeIf { it.total > 0 }
-    // 空态「当前暂无签到」；有签到「课名  已签n/n人」（协助模式课名后补「协」圆徽章）。
-    val progressLabel = if (activeEvent == null) {
-        "当前暂无签到"
-    } else {
-        val count = if (progress != null) "已签 ${progress.present}/${progress.total}" else "已签 /"
-        "${activeEvent.courseTitle}  $count"
-    }
+    // 课名与「已签 n/n」拆成两个可组合单元：长课名时计数换行、两行皆居中。
+    val courseName = activeEvent?.courseTitle.orEmpty()
+    val countText = if (progress != null) "已签 ${progress.present}/${progress.total}" else "已签 /"
+    // 课名 >=8 字时换行；协助模式前面还有「协」徽章占位，7 字就换行。
+    val wrapCount = courseName.length >= if (assisting) 7 else 8
     val refreshLabel = if (updatedAtMillis > 0L) formatMonitorTime(updatedAtMillis) else "刚刚"
     val badgeAccount = if (assisting) assistAccount else accountId
     val badgePrefix = if (assisting) "协助" else "账号"
@@ -269,7 +266,14 @@ internal fun RollcallAnswerPage(
                     maxLines = 1,
                 )
                 AccountInfoBadge(prefix = badgePrefix, account = badgeAccount)
-                BackFrame(onBack = onBack)
+                // 协助签到的「返回」是回到前往签到页：清掉协助身份，不调 onBack 退出本页。
+                BackFrame(onBack = if (assisting) {
+                    {
+                        assistAccount = ""
+                        code = ""
+                        submitting = false
+                    }
+                } else onBack)
             }
             // 与作业分组「全部/进行中/已逾期/已提交」同一套滑块，只换两段标签并放大一档；
             // 分组标题删去，滑块宽度收窄到屏宽 60% 并居中；协助标签统一回「数字/雷达」。
@@ -307,37 +311,73 @@ internal fun RollcallAnswerPage(
                 } else {
                     Color(0xFF3369B0)
                 }
-                // 协助模式：标签仍「数字/雷达」，课名后挂一枚圆形「协」徽章，
-                // 字色取背景色、填充取反背景色，与账号徽章同一套口径。
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PrivacyText(
-                        progressLabel,
-                        modifier = Modifier.weight(1f),
+                // 「协」圆徽章严格放在课名之前、同一行（视觉像「（协）某某课」）：
+                // 反背景色填充、背景色字，只在协助模式出现。课名行不限宽，避免撑爆 Row。
+                val courseLine: @Composable () -> Unit = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (assisting) {
+                            Surface(
+                                color = progressInk,
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                modifier = Modifier.size(22.dp),
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    PrivacyText(
+                                        "协",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.background,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        PrivacyText(
+                            courseName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = progressInk,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                when {
+                    activeEvent == null -> PrivacyText(
+                        "当前暂无签到",
                         style = MaterialTheme.typography.titleLarge,
                         fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
                         color = progressInk,
                     )
-                    if (assisting) {
-                        Surface(
+                    // 长课名：课名一行、已签人数一行，两行皆居中。
+                    wrapCount -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        courseLine()
+                        PrivacyText(
+                            countText,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
                             color = progressInk,
-                            shape = androidx.compose.foundation.shape.CircleShape,
-                            modifier = Modifier.size(22.dp),
-                        ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                PrivacyText(
-                                    "协",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.background,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
+                            maxLines = 1,
+                        )
+                    }
+                    else -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        courseLine()
+                        PrivacyText(
+                            countText,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = progressInk,
+                            maxLines = 1,
+                        )
                     }
                 }
                 // 两种模式共用同一高度容器并居中：雷达两键共同下移，
@@ -357,7 +397,12 @@ internal fun RollcallAnswerPage(
                             },
                         )
                     } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            // 截图实测：数字卡片中心 1179.5px、雷达主键中心 1101.5px，
+                            // 差 78px ≈ 24dp（3.25px/dp），整组下移补齐。
+                            modifier = Modifier.offset(y = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
                             Button(
                                 onClick = { submitRadar(useStored = false) },
                                 enabled = !submitting,
@@ -383,22 +428,10 @@ internal fun RollcallAnswerPage(
                     }
                 }
             }
-            // 页底：后面的大透明矩形保留（只画背景、不承载椭圆底板），
-            // 两键各自独立胶囊；协助模式刷新居中但宽度不变。
+            // 页底只要两个胶囊：没有任何椭圆底板、大透明矩形或描边框。
+            // 整屏淡蓝/深色背景本来就在，这里不再画第二层容器。
             BoxWithConstraints(
-                Modifier
-                    .fillMaxWidth()
-                    .height(60.dp)
-                    .background(
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-                        RoundedCornerShape(16.dp),
-                    )
-                    .border(
-                        1.dp,
-                        Color(0xFF9CBEE8).copy(alpha = 0.2f),
-                        RoundedCornerShape(16.dp),
-                    )
-                    .padding(horizontal = 8.dp),
+                Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
                 val keyWidth = (maxWidth - 12.dp) / 2

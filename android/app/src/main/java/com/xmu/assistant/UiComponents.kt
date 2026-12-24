@@ -845,7 +845,7 @@ fun ToastBar(message: String, severity: ToastSeverity) {
     val warning = severity == ToastSeverity.WARNING || severity == ToastSeverity.ERROR
     // 不再一律屏宽：按文案长度单独设计。短文案收成紧凑胶囊，长文案给较宽圆角条，
     // 但都限制最大宽度由内容决定，调用方负责居中。
-    val compact = message.length <= 12
+    val compact = message.length <= 11
     Surface(
         color = when {
             success -> AppSuccess
